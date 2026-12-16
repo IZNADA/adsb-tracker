@@ -32,7 +32,8 @@ DEFAULTS = {"refresh": 5, "idle_pause": 15, "stale": 90, "tile_style": DEFAULT_S
             "record_positions": False, "ps_contact": "", "custom_tiles": "",
             "font_family": DEFAULT_FAMILY, "font_size": 0, "theme": "system", "korean_names": True,
             "os_client_id": "", "os_client_secret": "",
-            "motion_mode": "b", "motion_delay_ms": 2000, "motion_debug": False, "emergency_watch": True}
+            "motion_mode": "b", "motion_delay_ms": 2000, "motion_debug": False, "emergency_watch": True,
+            "airports": True}
 WATCH_SQUAWKS = ("7700", "7600", "7500")  # 비상, 무선 고장, 납치
 SQK_STEP = 5.0  # 이 간격마다 하나씩 → 스쿼크마다 15초에 한 번
 UI_VERSION = 4
@@ -108,6 +109,7 @@ class MainWindow(QMainWindow):
         self.map = MapView(self.store, self.tiles)
         self.map.show_labels = self.cfg["labels"]
         self.map.show_motion_debug = bool(self.cfg["motion_debug"])
+        self.map.show_airports = bool(self.cfg["airports"])
         try:  # 내 위치 "lat,lon" (지도 우클릭으로 정함)
             h = [float(x) for x in str(self.qs.value("home", "") or "").split(",")]
             self.map.set_home(h if len(h) == 2 else None, emit=False)
@@ -464,6 +466,11 @@ class MainWindow(QMainWindow):
         for a in (self.cb_mil, self.cb_trails, self.cb_follow):
             v.addAction(a)
         self._build_filter_menu(v.addMenu("필터"))
+        self.act_airports = v.addAction("공항 표시")
+        self.act_airports.setCheckable(True)
+        self.act_airports.setChecked(bool(self.cfg["airports"]))
+        self.act_airports.setShortcut(QKeySequence("Ctrl+Shift+A"))
+        self.act_airports.toggled.connect(self._set_airports)
         self.act_korean = v.addAction("노선 도시 이름 한국어로")
         self.act_korean.setCheckable(True)
         self.act_korean.setChecked(bool(self.cfg["korean_names"]))
@@ -1131,6 +1138,12 @@ class MainWindow(QMainWindow):
                           "지도: © OpenStreetMap contributors\n"
                           "글꼴: Pretendard (SIL Open Font License)\n\n"
                           "노선 정보는 편명 데이터베이스 기준 예상값이라 실제와 다를 수 있어요.")
+
+    def _set_airports(self, on):
+        self.cfg["airports"] = bool(on)
+        self.qs.setValue("airports", bool(on))
+        self.map.show_airports = bool(on)
+        self.map.update()
 
     def _on_home(self, h):
         """지도 우클릭으로 내 위치를 정하거나 지움 → 저장, 목록 거리 표시."""

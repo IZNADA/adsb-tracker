@@ -16,6 +16,25 @@ from .widgets import EmergencyBanner, MapZoomControl, draw_material
 MIN_ZOOM, MAX_ZOOM = 2.0, 18.0
 # 고도 필터: 키 → (최소 이상, 최대 미만) ft
 ALT_FILTERS = {"low": (0, 10000), "mid": (10000, 30000), "high": (30000, 10 ** 6)}
+_AIRPORTS = None
+
+
+def _major_airports() -> list:
+    """앱에 같이 넣은 주요 공항 표 (tools/make_airports_major.py, standing-data CC0). 없으면 빈 목록."""
+    global _AIRPORTS
+    if _AIRPORTS is None:
+        import json
+        import os
+        import sys
+        base = getattr(sys, "_MEIPASS", None)
+        path = (os.path.join(base, "adsb_tracker", "data", "airports_major.json") if base else
+                os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "airports_major.json"))
+        try:
+            with open(path, encoding="utf-8") as f:
+                _AIRPORTS = json.load(f).get("airports", [])
+        except (OSError, ValueError):
+            _AIRPORTS = []
+    return _AIRPORTS
 
 # 고도(ft) → 색. Apple 시스템 컬러(다크 모드 값: 밝고 선명해서 지도 위에서 잘 보임)
 ALT_STOPS = [
@@ -66,6 +85,7 @@ class MapView(QWidget):
         self.military_only = False
         self.filter_text = ""
         self.adv_filter = {}      # {"hide_ground": bool, "alt": ALT_FILTERS 키, "prefixes": [...]}
+        self.show_airports = True
         self.route_line = None    # [(lat, lon, 코드)...] 선택 비행기의 위치 확인된 예상 노선
         self.home = None          # (lat, lon) 내 위치. 지도 우클릭으로 정함
         self.home_rings = (50, 100, 200)  # 거리 링 (해리)
@@ -264,6 +284,37 @@ class MapView(QWidget):
         p.setBrush(theme.c("accent"))
         p.drawEllipse(QPointF(x, y), 5, 5)
 
+    def _draw_airports(self, p: QPainter):
+        """공항 레이어 (보기 → 공항 표시). 노선 수가 많은 공항부터, 확대할수록 더 많이 (겹침 방지)."""
+        if not self.show_airports:
+            return
+        aps = _major_airports()
+        if not aps:
+            return
+        n = 40 if self.zoom < 4.5 else 150 if self.zoom < 5.5 else 450 if self.zoom < 6.5 else len(aps)
+        cw = self._center_world()
+        w, h = self.width(), self.height()
+        col = QColor(theme.c("label2"))
+        col.setAlpha(215)
+        p.setFont(theme.font("caption2"))
+        fm = QFontMetricsF(p.font())
+        taken = []  # 이름표 겹침 방지
+        label = self.zoom >= 5.5
+        for icao, iata, lat, lon, _k in aps[:n]:
+            x, y = self.lonlat_to_screen(lon, lat, cw)
+            if not (-10 <= x <= w + 10 and -10 <= y <= h + 10):
+                continue
+            p.setPen(QPen(col, 1.3))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(QRectF(x - 3, y - 3, 6, 6))
+            if label:
+                t = iata or icao
+                r = QRectF(x + 5, y - fm.height() / 2, fm.horizontalAdvance(t) + 2, fm.height())
+                if not any(r.intersects(o) for o in taken):
+                    taken.append(r)
+                    p.setPen(col)
+                    p.drawText(r, Qt.AlignmentFlag.AlignVCenter, t)
+
     def set_route_line(self, pts):
         self.route_line = pts
         self.update()
@@ -360,6 +411,7 @@ class MapView(QWidget):
         p.fillRect(self.rect(), theme.c("map_bg"))
         self._draw_tiles(p)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        self._draw_airports(p)
         self._draw_home(p)
         self._draw_route(p)
         self._draw_aircraft(p)
