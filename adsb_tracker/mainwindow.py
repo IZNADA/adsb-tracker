@@ -23,6 +23,7 @@ from .geo import haversine_nm
 from .sources import MAX_RADIUS_NM, Fetcher, parse_readsb
 from .store import B_EXTRA_DELAY, MOTION_MODES, SNAPSHOT_MAX_AGE, AircraftStore
 from . import table as table_mod
+from . import watch
 from .table import SORTS, AircraftDelegate, AircraftTableModel, SortProxy
 from .theme import style_titlebar, theme
 from .tiles import DEFAULT_STYLE, TileManager
@@ -104,6 +105,8 @@ class MainWindow(QMainWindow):
         self._syncing_selection = False
         self._emergencies = []
         self._muted = {}  # (hex, squawk) → 이 시각까지 비상 알림 안 띄움
+        self.watcher = watch.Watcher()
+        self.watcher.patterns = watch.parse(str(self.qs.value("watchlist", "") or ""))
 
         # ----- 가운데: 지도 (비상 배너, 확대 버튼은 지도 위에 뜸) -----
         self.map = MapView(self.store, self.tiles)
@@ -471,6 +474,8 @@ class MainWindow(QMainWindow):
         self.act_airports.setChecked(bool(self.cfg["airports"]))
         self.act_airports.setShortcut(QKeySequence("Ctrl+Shift+A"))
         self.act_airports.toggled.connect(self._set_airports)
+        a = v.addAction("관심 목록…", self._ask_watchlist)
+        a.setShortcut(QKeySequence("Ctrl+Shift+W"))
         self.act_korean = v.addAction("노선 도시 이름 한국어로")
         self.act_korean.setCheckable(True)
         self.act_korean.setChecked(bool(self.cfg["korean_names"]))
@@ -719,6 +724,7 @@ class MainWindow(QMainWindow):
             if cov[5] and not cov[4] and desc.startswith("OpenSky"):
                 self.store.set_snapshot(items)  # 전 세계 화면에서 받은 건 미리보기로도 씀 (추가 호출 없음)
         moved = self.store.ingest(items, desc.split(" | ")[0])
+        self._check_watch()
         if self.recorder is not None:
             try:
                 visible = [a for a in self.store.aircraft.values() if a.last_seen >= time.time() - 2]
@@ -1138,6 +1144,27 @@ class MainWindow(QMainWindow):
                           "지도: © OpenStreetMap contributors\n"
                           "글꼴: Pretendard (SIL Open Font License)\n\n"
                           "노선 정보는 편명 데이터베이스 기준 예상값이라 실제와 다를 수 있어요.")
+
+    # ---------- 관심 목록 (보기 → 관심 목록) ----------
+    def _ask_watchlist(self):
+        cur = ", ".join(self.watcher.patterns)
+        text, ok = QInputDialog.getText(
+            self, "관심 목록",
+            "나타나면 알려 줄 편명, 등록번호, 기종, ICAO 코드 (쉼표로 여러 개, * ? 가능)\n"
+            "예: KAL0*, HL8*, A388, B74*.   비우면 끔. 같은 비행기는 30분에 한 번만 알림", text=cur)
+        if ok:
+            self.watcher.patterns = watch.parse(text)
+            self.qs.setValue("watchlist", ", ".join(self.watcher.patterns))
+            self._check_watch()
+
+    def _check_watch(self):
+        hits = self.watcher.check(self.store.aircraft.values())
+        if not hits:
+            return
+        names = ", ".join(f"{ac.label} ({p})" for ac, p in hits[:3]) + (f" 외 {len(hits) - 3}대" if len(hits) > 3 else "")
+        self.status_src.setText(f"{time.strftime('%H:%M:%S')}  관심 비행기: {names}")
+        if self.tray:
+            self.tray.showMessage("관심 비행기 나타남", names, QSystemTrayIcon.MessageIcon.Information, 6000)
 
     def _set_airports(self, on):
         self.cfg["airports"] = bool(on)
