@@ -66,6 +66,7 @@ class MapView(QWidget):
         self.military_only = False
         self.filter_text = ""
         self.adv_filter = {}      # {"hide_ground": bool, "alt": ALT_FILTERS 키, "prefixes": [...]}
+        self.route_line = None    # [(lat, lon, 코드)...] 선택 비행기의 위치 확인된 예상 노선
         self.home = None          # (lat, lon) 내 위치. 지도 우클릭으로 정함
         self.home_rings = (50, 100, 200)  # 거리 링 (해리)
         self._press = None
@@ -263,6 +264,50 @@ class MapView(QWidget):
         p.setBrush(theme.c("accent"))
         p.drawEllipse(QPointF(x, y), 5, 5)
 
+    def set_route_line(self, pts):
+        self.route_line = pts
+        self.update()
+
+    def _draw_route(self, p: QPainter):
+        """선택한 비행기의 예상 노선: 공항 사이 대원 경로 점선 (흐리게, 지도 정보를 가리지 않게)."""
+        pts = self.route_line
+        if not pts or not self.selected or len(pts) < 2:
+            return
+        cw = self._center_world()
+        col = QColor(theme.c("label"))
+        col.setAlpha(110)
+        p.setPen(QPen(col, 1.6, Qt.PenStyle.DashLine))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for (la1, lo1, _), (la2, lo2, _) in zip(pts, pts[1:]):
+            # 대원 경로를 64조각으로 (구면 선형 보간)
+            a1, b1, a2, b2 = map(math.radians, (la1, lo1, la2, lo2))
+            v1 = (math.cos(a1) * math.cos(b1), math.cos(a1) * math.sin(b1), math.sin(a1))
+            v2 = (math.cos(a2) * math.cos(b2), math.cos(a2) * math.sin(b2), math.sin(a2))
+            om = math.acos(max(-1.0, min(1.0, sum(x * y for x, y in zip(v1, v2)))))
+            prev = None
+            for i in range(65):
+                t = i / 64
+                if om < 1e-9:
+                    v = v1
+                else:
+                    s1, s2 = math.sin((1 - t) * om) / math.sin(om), math.sin(t * om) / math.sin(om)
+                    v = tuple(s1 * x + s2 * y for x, y in zip(v1, v2))
+                lat = math.degrees(math.atan2(v[2], math.hypot(v[0], v[1])))
+                lon = math.degrees(math.atan2(v[1], v[0]))
+                q = QPointF(*self.lonlat_to_screen(lon, lat, cw))
+                if prev is not None and abs(prev.x() - q.x()) < self.width() / 2:
+                    p.drawLine(prev, q)
+                prev = q
+        p.setFont(theme.font("caption1", 600))
+        for lat, lon, code in pts:
+            x, y = self.lonlat_to_screen(lon, lat, cw)
+            p.setPen(QPen(QColor("white"), 1.5))
+            p.setBrush(col)
+            p.drawEllipse(QPointF(x, y), 4, 4)
+            if code:
+                p.setPen(theme.c("label"))
+                p.drawText(QPointF(x + 7, y - 6), code)
+
     def _hit_test(self, p):
         best, best_d = None, 14 ** 2
         for h, (x, y) in self._screen_pos.items():
@@ -316,6 +361,7 @@ class MapView(QWidget):
         self._draw_tiles(p)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         self._draw_home(p)
+        self._draw_route(p)
         self._draw_aircraft(p)
         self._draw_overlay(p)
         if self.show_motion_debug:

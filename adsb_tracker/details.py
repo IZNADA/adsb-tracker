@@ -157,6 +157,7 @@ class DetailPanel(QWidget):
     followRequested = Signal()
     closeRequested = Signal()
     names_toggled = Signal(bool)  # 노선 지명 한국어 켬/끔 (설정에 저장)
+    routeLine = Signal(object)    # [(lat, lon, 코드)...] 또는 None (위치 확인된 노선만)
 
     def __init__(self, lookup: Lookup, parent=None):
         super().__init__(parent)
@@ -330,6 +331,7 @@ class DetailPanel(QWidget):
         if not ac:
             self._stack.setCurrentIndex(0)
             self._following = False
+            self._emit_route()
             return
         self._stack.setCurrentIndex(1)
         if changed:
@@ -453,7 +455,19 @@ class DetailPanel(QWidget):
             self.fields["airline"].setText((info.get("airline") or {}).get("name") or "-")
         self._render_route()
 
+    def _emit_route(self):
+        """위치가 확인된 노선만 지도에 대원 경로로 그리게 알림."""
+        info = self._route_info
+        pts = None
+        if info and self._route_ok and self.hex:
+            pts = [(a["latitude"], a["longitude"], a.get("iata_code") or a.get("icao_code") or "")
+                   for a in info.get("airports", [])]
+        if pts != getattr(self, "_last_route_pts", 0):
+            self._last_route_pts = pts
+            self.routeLine.emit(pts)
+
     def _render_route(self):
+        self._emit_route()
         sec = theme.c("label2").name()
         info = self._route_info
         if not info:

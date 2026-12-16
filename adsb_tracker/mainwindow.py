@@ -132,6 +132,7 @@ class MainWindow(QMainWindow):
 
         # ----- 오른쪽: 인스펙터 (상세 정보) -----
         self.detail = DetailPanel(self.lookup)
+        self.detail.routeLine.connect(self.map.set_route_line)
         self.detail.followRequested.connect(self._on_follow_button)
         self.detail.closeRequested.connect(lambda: self.select(None))
         self.detail.set_korean_names(bool(self.cfg["korean_names"]))
