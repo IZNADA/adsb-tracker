@@ -14,6 +14,8 @@ from .tiles import TileManager
 from .widgets import EmergencyBanner, MapZoomControl, draw_material
 
 MIN_ZOOM, MAX_ZOOM = 2.0, 18.0
+# 고도 필터: 키 → (최소 이상, 최대 미만) ft
+ALT_FILTERS = {"low": (0, 10000), "mid": (10000, 30000), "high": (30000, 10 ** 6)}
 
 # 고도(ft) → 색. Apple 시스템 컬러(다크 모드 값: 밝고 선명해서 지도 위에서 잘 보임)
 ALT_STOPS = [
@@ -63,6 +65,7 @@ class MapView(QWidget):
         self.show_motion_debug = False  # 보기 → 움직임 분석
         self.military_only = False
         self.filter_text = ""
+        self.adv_filter = {}      # {"hide_ground": bool, "alt": ALT_FILTERS 키, "prefixes": [...]}
         self.home = None          # (lat, lon) 내 위치. 지도 우클릭으로 정함
         self.home_rings = (50, 100, 200)  # 거리 링 (해리)
         self._press = None
@@ -146,13 +149,31 @@ class MapView(QWidget):
         x, y = self.lonlat_to_screen(ac.lon, ac.lat)
         return -margin <= x <= self.width() + margin and -margin <= y <= self.height() + margin
 
+    def filter_active(self) -> bool:
+        f = self.adv_filter
+        return bool(f.get("hide_ground") or f.get("alt") or f.get("prefixes"))
+
     def passes_filter(self, ac) -> bool:
+        """군용만, 검색어, 고급 필터(보기 → 필터)를 모두 만족해야 보임 (AND)."""
         if self.military_only and not ac.military:
             return False
         if self.filter_text:
             t = self.filter_text
-            return (t in ac.flight.upper() or t in ac.reg.upper() or t in ac.hex.upper()
-                    or t in ac.type.upper() or t in ac.squawk)
+            if not (t in ac.flight.upper() or t in ac.reg.upper() or t in ac.hex.upper()
+                    or t in ac.type.upper() or t in ac.squawk):
+                return False
+        f = self.adv_filter
+        if f.get("hide_ground") and ac.ground:
+            return False
+        rng = ALT_FILTERS.get(f.get("alt") or "")
+        if rng:
+            if ac.ground or ac.alt is None or not (rng[0] <= ac.alt < rng[1]):
+                return False
+        pre = f.get("prefixes")
+        if pre:
+            fl, ty = ac.flight.upper(), ac.type.upper()
+            if not any(fl.startswith(p) or ty.startswith(p) for p in pre):
+                return False
         return True
 
     def center_on(self, lat, lon, zoom=None):
@@ -425,7 +446,7 @@ class MapView(QWidget):
         클릭은 안 됨. 그 지역을 새로 받으면 진짜 데이터로 바뀜."""
         self.snapshot_drawn = 0
         snap = self.store.snapshot
-        if not snap or self.military_only or self.filter_text:
+        if not snap or self.military_only or self.filter_text or self.filter_active():
             return
         now = time.time()
         if now - self.store.snapshot_time > SNAPSHOT_MAX_AGE:

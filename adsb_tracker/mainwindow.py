@@ -1,3 +1,4 @@
+import json
 import math
 import os
 import time
@@ -5,7 +6,8 @@ import time
 from PySide6.QtCore import QEvent, QItemSelectionModel, QPointF, QRectF, QSettings, QSize, QStandardPaths, Qt, QTimer
 from PySide6.QtGui import (QAction, QActionGroup, QBrush, QColor, QIcon, QKeySequence, QLinearGradient, QPainter,
                            QPen, QPixmap)
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog, QFrame, QHBoxLayout, QLineEdit,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog, QFrame, QHBoxLayout, QInputDialog,
+                               QLineEdit,
                                QListView, QMainWindow, QMenu, QMessageBox, QSizePolicy, QSplitter, QSystemTrayIcon,
                                QToolBar, QToolButton, QVBoxLayout, QWidget)
 
@@ -458,6 +460,7 @@ class MainWindow(QMainWindow):
         v.addSeparator()
         for a in (self.cb_mil, self.cb_trails, self.cb_follow):
             v.addAction(a)
+        self._build_filter_menu(v.addMenu("필터"))
         self.act_korean = v.addAction("노선 도시 이름 한국어로")
         self.act_korean.setCheckable(True)
         self.act_korean.setChecked(bool(self.cfg["korean_names"]))
@@ -755,7 +758,9 @@ class MainWindow(QMainWindow):
         self.list_label.setText(f"{len(rows):,}")
         rec = (f"&nbsp;&nbsp;<span style='color:{theme.c('red').name()}'>● 기록 중</span>"
                if self.recorder else "")
-        self.status_cnt.setText(f"추적 중 {total:,}대{self._watch_text()}{rec}")
+        flt = (f"&nbsp;&nbsp;<span style='color:{theme.c('orange').name()}'>● 필터 켜짐 (Ctrl+Shift+F 끄기)</span>"
+               if self.map.filter_active() else "")
+        self.status_cnt.setText(f"추적 중 {total:,}대{self._watch_text()}{rec}{flt}")
 
     def _select_row(self, hex_):
         for r in range(self.proxy.rowCount()):
@@ -876,6 +881,53 @@ class MainWindow(QMainWindow):
         self._center_selected(follow=True)
 
     # ---------- 필터, 항적, 기록 ----------
+    # ---------- 고급 필터 (보기 → 필터) ----------
+    def _build_filter_menu(self, fm):
+        try:
+            f = json.loads(self.qs.value("adv_filter", "") or "{}")
+        except (TypeError, ValueError):
+            f = {}
+        self.map.adv_filter = f if isinstance(f, dict) else {}
+        self.act_hide_ground = fm.addAction("지상 비행기 숨기기")
+        self.act_hide_ground.setCheckable(True)
+        self.act_hide_ground.setChecked(bool(self.map.adv_filter.get("hide_ground")))
+        self.act_hide_ground.toggled.connect(lambda on: self._set_filter("hide_ground", on))
+        fm.addSeparator()
+        grp = QActionGroup(self)
+        self._alt_acts = {}
+        for key, name in (("", "고도: 전체"), ("low", "고도: 1만 ft 아래"), ("mid", "고도: 1만 ~ 3만 ft"),
+                          ("high", "고도: 3만 ft 이상")):
+            a = fm.addAction(name)
+            a.setCheckable(True)
+            a.setChecked((self.map.adv_filter.get("alt") or "") == key)
+            grp.addAction(a)
+            a.triggered.connect(lambda _=False, k=key: self._set_filter("alt", k))
+            self._alt_acts[key] = a
+        fm.addSeparator()
+        fm.addAction("편명/기종 앞글자로 거르기…", self._ask_prefixes)
+        a = fm.addAction("필터 모두 끄기", self._clear_filters)
+        a.setShortcut(QKeySequence("Ctrl+Shift+F"))
+
+    def _ask_prefixes(self):
+        cur = ", ".join(self.map.adv_filter.get("prefixes") or [])
+        text, ok = QInputDialog.getText(self, "편명/기종 앞글자로 거르기",
+                                        "쉼표로 여러 개 (예: KAL, AAR, B77, A35). 비우면 끔", text=cur)
+        if ok:
+            pre = [p.strip().upper() for p in text.replace(" ", ",").split(",") if p.strip()]
+            self._set_filter("prefixes", pre)
+
+    def _clear_filters(self):
+        self.map.adv_filter = {}
+        self.act_hide_ground.setChecked(False)
+        self._alt_acts[""].setChecked(True)
+        self._set_filter("alt", "")
+
+    def _set_filter(self, key, val):
+        self.map.adv_filter[key] = val
+        self.qs.setValue("adv_filter", json.dumps(self.map.adv_filter))
+        self.map.update()
+        self._refresh_table()
+
     def _on_mil(self, on):
         self.map.military_only = on
         self.map.update()
