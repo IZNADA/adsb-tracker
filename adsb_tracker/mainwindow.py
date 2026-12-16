@@ -102,6 +102,7 @@ class MainWindow(QMainWindow):
         self.follow = False
         self._syncing_selection = False
         self._emergencies = []
+        self._muted = {}  # (hex, squawk) → 이 시각까지 비상 알림 안 띄움
 
         # ----- 가운데: 지도 (비상 배너, 확대 버튼은 지도 위에 뜸) -----
         self.map = MapView(self.store, self.tiles)
@@ -124,6 +125,7 @@ class MainWindow(QMainWindow):
             self.map.center_lon = float(self.qs.value("lon", 127.8))
         self.banner = self.map.banner
         self.banner.showRequested.connect(self._show_emergency)
+        self.banner.muteRequested.connect(self._mute_emergencies)
 
         # ----- 왼쪽: 사이드바 (비행기 목록) -----
         self.sidebar = self._build_sidebar()
@@ -977,7 +979,21 @@ class MainWindow(QMainWindow):
         QDesktopServices.openUrl(QUrl.fromLocalFile(self.data_dir))
 
     # ---------- 비상 ----------
+    def _mute_emergencies(self):
+        """배너의 '30분 무시': 지금 비상인 비행기들을 (hex, 스쿼크) 단위로 30분 동안 다시 안 알림."""
+        until = time.time() + 30 * 60
+        for h, _, _ in self._emergencies:
+            ac = self.store.aircraft.get(h)
+            if ac:
+                self._muted[(h, ac.squawk)] = until
+        self._emergencies = []
+        self.banner.hide()
+
     def _on_emergency(self, ac):
+        now = time.time()
+        self._muted = {k: t for k, t in self._muted.items() if t > now}
+        if (ac.hex, ac.squawk) in self._muted:
+            return  # 무시 중. 스쿼크가 바뀌면(예: 7600 → 7700) 키가 달라서 다시 알림
         txt = ac.emergency_text()
         self._emergencies = [e for e in self._emergencies if e[0] != ac.hex] + [(ac.hex, ac.label, txt)]
         live = [e for e in self._emergencies if e[0] in self.store.aircraft]

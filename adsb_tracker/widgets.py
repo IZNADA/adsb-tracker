@@ -449,6 +449,7 @@ class MapZoomControl(QWidget):
 class EmergencyBanner(QWidget):
     """지도 위쪽 가운데에 뜨는 비상 알림 배너 (모달 경고창 대신 인라인 배너, HIG 권장)."""
     showRequested = Signal()
+    muteRequested = Signal()
     closed = Signal()
 
     def __init__(self, parent=None):
@@ -473,11 +474,17 @@ class EmergencyBanner(QWidget):
         self.show_btn = QPushButton("보기")
         self.show_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.show_btn.clicked.connect(self.showRequested)
+        # 같은 비행기, 같은 스쿼크는 30분 동안 다시 안 띄움 (스쿼크가 바뀌면 다시 알림)
+        self.mute_btn = QPushButton("30분 무시")
+        self.mute_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mute_btn.setToolTip("지금 뜬 비상 비행기를 30분 동안 다시 알리지 않아요. 스쿼크가 바뀌면 다시 알려요")
+        self.mute_btn.clicked.connect(self.muteRequested)
         self.close_btn = QToolButton()
         self.close_btn.setToolTip("닫기")
         self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.close_btn.clicked.connect(self._close)
         lay.addWidget(self.show_btn)
+        lay.addWidget(self.mute_btn)
         lay.addWidget(self.close_btn)
         self._restyle()
         theme.changed.connect(self._restyle)
@@ -492,6 +499,10 @@ class EmergencyBanner(QWidget):
             f"QPushButton {{ background: white; color: {red.name()}; border: none; border-radius: 6px;"
             f" padding: 4px 14px; font-weight: 600; }}"
             f"QPushButton:pressed {{ background: rgba(255,255,255,0.8); }}")
+        self.mute_btn.setStyleSheet(
+            "QPushButton { background: rgba(255,255,255,0.18); color: white; border: none; border-radius: 6px;"
+            " padding: 4px 10px; }"
+            "QPushButton:hover { background: rgba(255,255,255,0.28); }")
         self.close_btn.setStyleSheet("QToolButton { border-radius: 6px; padding: 4px; }"
                                      "QToolButton:hover { background: rgba(255,255,255,0.18); }")
         self.update()
