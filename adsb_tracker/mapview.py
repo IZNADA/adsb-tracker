@@ -6,7 +6,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFontMetricsF, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
-from .geo import MAX_LAT, TILE, haversine_nm, lonlat_to_world, world_size, world_to_lonlat
+from .geo import EARTH_NM, MAX_LAT, TILE, haversine_nm, lonlat_to_world, world_size, world_to_lonlat
 from .icons import PLANE
 from .store import SNAPSHOT_MAX_AGE, extrapolate
 from .theme import theme
@@ -48,6 +48,7 @@ class MapView(QWidget):
     aircraftClicked = Signal(object)   # hex 또는 None
     viewChanged = Signal()
     userPanned = Signal()
+    homeChanged = Signal(object)       # (lat, lon) 또는 None
 
     def __init__(self, store, tiles: TileManager, parent=None):
         super().__init__(parent)
@@ -62,6 +63,8 @@ class MapView(QWidget):
         self.show_motion_debug = False  # 보기 → 움직임 분석
         self.military_only = False
         self.filter_text = ""
+        self.home = None          # (lat, lon) 내 위치. 지도 우클릭으로 정함
+        self.home_rings = (50, 100, 200)  # 거리 링 (해리)
         self._press = None
         self._dragging = False
         self._last_center_world = None
@@ -190,6 +193,55 @@ class MapView(QWidget):
         self._press = None
         self._dragging = False
 
+    def contextMenuEvent(self, e):
+        from PySide6.QtWidgets import QMenu
+        lon, lat = self.screen_to_lonlat(e.pos().x(), e.pos().y())
+        m = QMenu(self)
+        a_set = m.addAction("여기를 내 위치로 (거리 링)")
+        a_clear = m.addAction("내 위치 지우기")
+        a_clear.setEnabled(self.home is not None)
+        a = m.exec(e.globalPos())
+        if a is a_set:
+            self.set_home((lat, lon))
+        elif a is a_clear:
+            self.set_home(None)
+
+    def set_home(self, home, emit=True):
+        self.home = tuple(home) if home else None
+        self.update()
+        if emit:
+            self.homeChanged.emit(self.home)
+
+    def _draw_home(self, p: QPainter):
+        """내 위치 점 + 50/100/200해리 거리 링 (대원 거리라 위도가 높으면 찌그러져 보임)."""
+        if not self.home:
+            return
+        lat0, lon0 = self.home
+        cw = self._center_world()
+        col = QColor(theme.c("accent"))
+        col.setAlpha(150)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setFont(theme.font("caption1"))
+        p0, l0 = math.radians(lat0), math.radians(lon0)
+        for r in self.home_rings:
+            d = r / EARTH_NM
+            pts = []
+            for i in range(0, 361, 5):
+                b = math.radians(i)
+                p2 = math.asin(math.sin(p0) * math.cos(d) + math.cos(p0) * math.sin(d) * math.cos(b))
+                l2 = l0 + math.atan2(math.sin(b) * math.sin(d) * math.cos(p0), math.cos(d) - math.sin(p0) * math.sin(p2))
+                pts.append(QPointF(*self.lonlat_to_screen(math.degrees(l2), math.degrees(p2), cw)))
+            pen = QPen(col, 1.2, Qt.PenStyle.DashLine)
+            p.setPen(pen)
+            for a, b in zip(pts, pts[1:]):
+                if abs(a.x() - b.x()) < self.width() / 2:  # 날짜변경선에서 가로선 안 그림
+                    p.drawLine(a, b)
+            p.drawText(pts[0] + QPointF(4, -4), f"{r}nm")
+        x, y = self.lonlat_to_screen(lon0, lat0, cw)
+        p.setPen(QPen(QColor("white"), 2))
+        p.setBrush(theme.c("accent"))
+        p.drawEllipse(QPointF(x, y), 5, 5)
+
     def _hit_test(self, p):
         best, best_d = None, 14 ** 2
         for h, (x, y) in self._screen_pos.items():
@@ -242,6 +294,7 @@ class MapView(QWidget):
         p.fillRect(self.rect(), theme.c("map_bg"))
         self._draw_tiles(p)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        self._draw_home(p)
         self._draw_aircraft(p)
         self._draw_overlay(p)
         if self.show_motion_debug:

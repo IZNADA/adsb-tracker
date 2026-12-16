@@ -104,6 +104,13 @@ class MainWindow(QMainWindow):
         self.map = MapView(self.store, self.tiles)
         self.map.show_labels = self.cfg["labels"]
         self.map.show_motion_debug = bool(self.cfg["motion_debug"])
+        try:  # 내 위치 "lat,lon" (지도 우클릭으로 정함)
+            h = [float(x) for x in str(self.qs.value("home", "") or "").split(",")]
+            self.map.set_home(h if len(h) == 2 else None, emit=False)
+        except ValueError:
+            pass
+        self.map.homeChanged.connect(
+            lambda h: self.qs.setValue("home", f"{h[0]:.5f},{h[1]:.5f}" if h else ""))
         if self.cfg["motion_mode"] not in MOTION_MODES:
             self.cfg["motion_mode"] = "b"
         self._apply_motion()
