@@ -16,7 +16,8 @@ def main():
     # 글꼴: 기본 Pretendard (모든 OS 공통, 프로그램에 포함). 설정에서 바꾼 값이 있으면 그걸로
     system_point_size()
     load_bundled()
-    qs = QSettings("ADSBTracker", "ADSBTracker")
+    sn = os.environ.get("ADSB_SETTINGS_NAME") or "ADSBTracker"  # 시험용: 실제 설정을 안 건드리게
+    qs = QSettings(sn, sn)
     try:
         size = int(qs.value("font_size", 0))
     except (TypeError, ValueError):

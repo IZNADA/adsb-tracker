@@ -80,7 +80,8 @@ class MainWindow(QMainWindow):
         self.resize(1440, 880)
         self.setUnifiedTitleAndToolBarOnMac(True)
 
-        self.qs = QSettings("ADSBTracker", "ADSBTracker")
+        _sn = os.environ.get("ADSB_SETTINGS_NAME") or "ADSBTracker"  # 시험용: 실제 설정을 안 건드리게
+        self.qs = QSettings(_sn, _sn)
         self._migrate()
         self.cfg = {k: self._load(k, v) for k, v in DEFAULTS.items()}
 
