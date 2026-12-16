@@ -1,0 +1,1073 @@
+import math
+import os
+import time
+
+from PySide6.QtCore import QEvent, QItemSelectionModel, QPointF, QRectF, QSettings, QSize, QStandardPaths, Qt, QTimer
+from PySide6.QtGui import (QAction, QActionGroup, QBrush, QColor, QIcon, QKeySequence, QLinearGradient, QPainter,
+                           QPen, QPixmap)
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog, QFrame, QHBoxLayout, QLineEdit,
+                               QListView, QMainWindow, QMenu, QMessageBox, QSizePolicy, QSplitter, QSystemTrayIcon,
+                               QToolBar, QToolButton, QVBoxLayout, QWidget)
+
+from .details import DetailPanel, Lookup
+from .fonts import DEFAULT_FAMILY, apply_font
+from .icons import PLANE
+from .mapview import MapView
+from .net import Net
+from .recorder import Recorder
+from .settings_dialog import SettingsDialog
+from .geo import haversine_nm
+from .sources import MAX_RADIUS_NM, Fetcher, parse_readsb
+from .store import B_EXTRA_DELAY, MOTION_MODES, SNAPSHOT_MAX_AGE, AircraftStore
+from .table import SORTS, AircraftDelegate, AircraftTableModel, SortProxy
+from .theme import style_titlebar, theme
+from .tiles import DEFAULT_STYLE, TileManager
+from .widgets import ElidedLabel, label
+
+DEFAULTS = {"refresh": 5, "idle_pause": 15, "stale": 90, "tile_style": DEFAULT_STYLE, "labels": True, "sound": True,
+            "record_positions": False, "ps_contact": "", "custom_tiles": "",
+            "font_family": DEFAULT_FAMILY, "font_size": 0, "theme": "system", "korean_names": True,
+            "os_client_id": "", "os_client_secret": "",
+            "motion_mode": "b", "motion_delay_ms": 2000, "motion_debug": False, "emergency_watch": True}
+WATCH_SQUAWKS = ("7700", "7600", "7500")  # 비상, 무선 고장, 납치
+SQK_STEP = 5.0  # 이 간격마다 하나씩 → 스쿼크마다 15초에 한 번
+UI_VERSION = 4
+BACKGROUND_INTERVAL = 30  # 다른 창을 보고 있을 때 새로고침 간격(초)
+
+PLACES = [("한국", 36.0, 127.8, 6.5), ("동아시아", 33.0, 125.0, 4.0), ("유럽", 50.0, 10.0, 4.5),
+          ("미국", 39.0, -97.0, 4.0), ("인천공항", 37.46, 126.44, 10.0), ("김포공항", 37.558, 126.79, 11.0),
+          ("전 세계", 25.0, 10.0, 2.0)]
+
+
+def make_icon() -> QIcon:
+    """앱 아이콘: 둥근 사각형(맥 앱 아이콘 모양) + 파란 그라데이션 + 흰 비행기."""
+    ic = QIcon()
+    for size in (16, 24, 32, 48, 64, 128, 256):
+        pm = QPixmap(size, size)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        s = size / 64
+        r = QRectF(3 * s, 3 * s, 58 * s, 58 * s)
+        g = QLinearGradient(0, r.top(), 0, r.bottom())
+        g.setColorAt(0, QColor("#4FB0FF"))
+        g.setColorAt(1, QColor("#0A64E0"))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(g))
+        p.drawRoundedRect(r, 13 * s, 13 * s)
+        p.translate(32 * s, 32 * s)
+        p.rotate(45)
+        p.scale(2.2 * s, 2.2 * s)
+        p.setBrush(QColor(255, 255, 255))
+        p.setPen(QPen(QColor(0, 40, 110, 60), 0.4))
+        p.drawPath(PLANE)
+        p.end()
+        ic.addPixmap(pm)
+    return ic
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("ADS-B 비행 추적기")
+        self.setWindowIcon(make_icon())
+        self.resize(1440, 880)
+        self.setUnifiedTitleAndToolBarOnMac(True)
+
+        self.qs = QSettings("ADSBTracker", "ADSBTracker")
+        self._migrate()
+        self.cfg = {k: self._load(k, v) for k, v in DEFAULTS.items()}
+
+        data_dir = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation)
+        cache_dir = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation)
+        os.makedirs(data_dir, exist_ok=True)
+        os.makedirs(cache_dir, exist_ok=True)
+        self.data_dir = data_dir
+
+        self.store = AircraftStore(self)
+        self.store.stale_sec = self.cfg["stale"]
+        self.tiles = TileManager(os.path.join(cache_dir, "tiles"), self)
+        self.tiles.set_dark(theme.dark)
+        self.tiles.set_style(self.cfg["tile_style"], self.cfg["custom_tiles"])
+        self.fetcher = Fetcher(self)
+        self.fetcher.opensky.set_credentials(self.cfg["os_client_id"], self.cfg["os_client_secret"])
+        self.lookup = Lookup(self)
+        self.lookup.planespotters_contact = self.cfg["ps_contact"]
+        self.recorder: Recorder | None = None
+        self.follow = False
+        self._syncing_selection = False
+        self._emergencies = []
+
+        # ----- 가운데: 지도 (비상 배너, 확대 버튼은 지도 위에 뜸) -----
+        self.map = MapView(self.store, self.tiles)
+        self.map.show_labels = self.cfg["labels"]
+        self.map.show_motion_debug = bool(self.cfg["motion_debug"])
+        if self.cfg["motion_mode"] not in MOTION_MODES:
+            self.cfg["motion_mode"] = "b"
+        self._apply_motion()
+        z = self.qs.value("zoom")
+        if z is not None:
+            self.map.zoom = float(z)
+            self.map.center_lat = float(self.qs.value("lat", 36.5))
+            self.map.center_lon = float(self.qs.value("lon", 127.8))
+        self.banner = self.map.banner
+        self.banner.showRequested.connect(self._show_emergency)
+
+        # ----- 왼쪽: 사이드바 (비행기 목록) -----
+        self.sidebar = self._build_sidebar()
+
+        # ----- 오른쪽: 인스펙터 (상세 정보) -----
+        self.detail = DetailPanel(self.lookup)
+        self.detail.followRequested.connect(self._on_follow_button)
+        self.detail.closeRequested.connect(lambda: self.select(None))
+        self.detail.set_korean_names(bool(self.cfg["korean_names"]))
+        self.detail.names_toggled.connect(self._set_korean_names)
+
+        self.split = QSplitter(Qt.Orientation.Horizontal)
+        self.split.setHandleWidth(1)
+        self.split.setChildrenCollapsible(False)
+        self.split.addWidget(self.sidebar)
+        self.split.addWidget(self.map)
+        self.split.addWidget(self.detail)
+        self.sidebar.setMinimumWidth(240)
+        self.detail.setMinimumWidth(290)
+        self.split.setStretchFactor(0, 0)
+        self.split.setStretchFactor(1, 1)
+        self.split.setStretchFactor(2, 0)
+        self.split.setSizes([290, 830, 320])
+        st = self.qs.value("splitter")
+        if st is not None:
+            self.split.restoreState(st)
+        self.setCentralWidget(self.split)
+
+        self._build_actions()
+        self._build_toolbar()
+        self._build_menu()
+        self.sidebar.setVisible(self._load("show_sidebar", True))
+        self.detail.setVisible(self._load("show_inspector", True))
+        self.act_sidebar.setChecked(self.sidebar.isVisible())
+        self.act_inspector.setChecked(self.detail.isVisible())
+
+        self.tray = None
+        if QSystemTrayIcon.isSystemTrayAvailable():
+            self.tray = QSystemTrayIcon(self.windowIcon(), self)
+            self.tray.setToolTip("ADS-B 비행 추적기")
+            self.tray.show()
+
+        # ----- 연결 -----
+        self.map.aircraftClicked.connect(self.select)
+        self.map.userPanned.connect(lambda: self._set_follow(False))
+        self.map.viewChanged.connect(self._on_view_changed)
+        self.store.updated.connect(self._on_store_updated)
+        self.store.emergency.connect(self._on_emergency)
+        self.fetcher.finished.connect(self._on_data)
+        self.fetcher.failed.connect(self._on_fail)
+        theme.changed.connect(self._on_theme)
+
+        self.view_timer = QTimer(self)
+        self.view_timer.setSingleShot(True)
+        self.view_timer.timeout.connect(self._view_settled)
+        # 호출 줄이기 (Flightradar24 방식 참고):
+        #  - 데이터는 '새로고침 간격'마다만 받고, 그 사이는 속도/방향으로 위치를 추정해 부드럽게 움직임
+        #  - 창을 최소화하면 멈춤, 다른 창을 보고 있으면 느리게, 오래 손 안 대면 멈춤
+        #  - 화면보다 조금 넓게 받아 두고, 살짝 움직이거나 확대만 하면 다시 안 받음
+        self.refresh_timer = QTimer(self)  # 1초마다 '지금 받을 때인지'만 판단
+        self.refresh_timer.timeout.connect(self._tick)
+        self.refresh_timer.start(1000)
+        self.anim_timer = QTimer(self)
+        self.anim_timer.timeout.connect(self._animate)
+        self.anim_timer.start(250)
+        # 전 세계 비상 스쿼크 감시: 5초마다 7700 → 7600 → 7500 하나씩 (스쿼크마다 15초에 한 번)
+        # 창을 내려도, 오래 손을 안 대도 계속 (그때 알림이 제일 필요함). adsb.fi 1분에 12회 추가
+        self._sqk_i = 0
+        self._sqk_ok = 0.0       # 마지막으로 성공한 시각
+        self._sqk_busy = False
+        self.sqk_timer = QTimer(self)
+        self.sqk_timer.timeout.connect(self._scan_emergency)
+        self.sqk_timer.start(int(SQK_STEP * 1000))
+        QTimer.singleShot(3000, self._scan_emergency)
+        self._last_full_advance = 0.0
+        self._last_fetch_view = None
+        self._pending_fetch = False
+        self._last_fetch_time = 0.0
+        self._last_input = time.time()
+        self._coverage = None   # (lat, lon, 반경해리, 받은 시각, 군용기모드) 마지막으로 받은 범위
+        self._cov_pending = None
+        self._fetch_state = "active"
+        self.map.installEventFilter(self)
+        QApplication.instance().applicationStateChanged.connect(self._on_app_state)
+        self._snap_busy = False
+        self._snap_tried = 0.0
+        QTimer.singleShot(300, self.fetch_now)
+        QTimer.singleShot(1500, self._request_snapshot)  # 켤 때 전 세계 한 번 (미리보기용)
+
+    # ---------- 설정 ----------
+    def _load(self, key, default):
+        v = self.qs.value(key, default)
+        if isinstance(default, bool):
+            return v in (True, "true", "True", 1, "1")
+        if isinstance(default, int):
+            try:
+                return int(v)
+            except (TypeError, ValueError):
+                return default
+        return v if v is not None else default
+
+    def _migrate(self):
+        """예전 버전 설정 정리: 다크 지도가 기본값이던 걸 '자동'으로 (한 번만)."""
+        try:
+            ver = int(self.qs.value("ui_version", 1))
+        except (TypeError, ValueError):
+            ver = 1
+        if ver < 2:
+            if self.qs.value("tile_style") == "osm_dark":
+                self.qs.setValue("tile_style", "auto")
+        if ver < 3:
+            # 예전 기본값 5초는 호출이 너무 많아서 adsb.lol 하루 한도를 금방 씀 → 10초로
+            try:
+                if int(self.qs.value("refresh", 10)) < 10:
+                    self.qs.setValue("refresh", 10)
+            except (TypeError, ValueError):
+                self.qs.setValue("refresh", 10)
+        if ver < 4:
+            # 10초는 너무 느리다는 의견 → 기본 5초 (adsb.fi 는 초당 1회라 충분). 직접 바꾼 값은 그대로
+            if str(self.qs.value("refresh", 10)) == "10":
+                self.qs.setValue("refresh", 5)
+        if ver < UI_VERSION:
+            self.qs.setValue("ui_version", UI_VERSION)
+
+    # ---------- 화면 구성 ----------
+    def _build_sidebar(self) -> QWidget:
+        side = QWidget()
+        side.setObjectName("Sidebar")
+        side.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        lay = QVBoxLayout(side)
+        lay.setContentsMargins(0, 10, 0, 0)
+        lay.setSpacing(0)
+
+        head = QHBoxLayout()
+        head.setContentsMargins(18, 0, 10, 4)
+        head.setSpacing(6)
+        head.addWidget(label("화면 안 비행기", role="subheadline", tone="secondary", weight="semibold"))
+        self.list_label = label("", role="subheadline", tone="tertiary", weight="semibold")
+        head.addWidget(self.list_label)
+        head.addStretch(1)
+        self.sort_btn = QToolButton()
+        self.sort_btn.setObjectName("SortButton")
+        self.sort_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.sort_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.sort_btn.setLayoutDirection(Qt.LayoutDirection.RightToLeft)  # 글자 오른쪽에 ⌃⌄
+        self.sort_btn.setIconSize(QSize(11, 11))
+        self.sort_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sort_btn.setToolTip("정렬 기준")
+        theme.bind_icon(self.sort_btn, "chevron.up.chevron.down", size=11)
+        menu = QMenu(self.sort_btn)
+        grp = QActionGroup(menu)
+        try:
+            cur = int(self.qs.value("sort", 0))
+        except (TypeError, ValueError):
+            cur = 0
+        cur = cur if 0 <= cur < len(SORTS) else 0
+        for i, (name, _, _) in enumerate(SORTS):
+            a = menu.addAction(name)
+            a.setCheckable(True)
+            a.setChecked(i == cur)
+            grp.addAction(a)
+            a.triggered.connect(lambda _=False, n=i: self._set_sort(n))
+        self.sort_btn.setMenu(menu)
+        head.addWidget(self.sort_btn)
+        lay.addLayout(head)
+
+        self.model = AircraftTableModel(self)
+        self.proxy = SortProxy(self)
+        self.proxy.setSourceModel(self.model)
+        self.table = QListView()
+        self.table.setObjectName("AircraftList")
+        self.table.setModel(self.proxy)
+        self.table.setItemDelegate(AircraftDelegate(self.table))
+        self.table.setUniformItemSizes(True)
+        self.table.setMouseTracking(True)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.table.selectionModel().selectionChanged.connect(self._on_table_select)
+        self.table.doubleClicked.connect(lambda _: self._center_selected(follow=True))
+        lay.addWidget(self.table, 1)
+        self._set_sort(cur, save=False)
+
+        # 아래: 데이터 상태 (작게)
+        sep = QFrame()
+        sep.setObjectName("RowSep")
+        sep.setFixedHeight(1)
+        lay.addWidget(sep)
+        foot = QVBoxLayout()
+        foot.setContentsMargins(16, 7, 14, 9)
+        foot.setSpacing(1)
+        self.status_src = ElidedLabel("준비")
+        self.status_src.setProperty("role", "footnote")
+        self.status_src.setProperty("tone", "secondary")
+        self.status_cnt = label("", role="footnote", tone="secondary")
+        self.status_cnt.setTextFormat(Qt.TextFormat.RichText)
+        foot.addWidget(self.status_cnt)
+        foot.addWidget(self.status_src)
+        lay.addLayout(foot)
+        return side
+
+    def _set_sort(self, i, save=True):
+        name, col, order = SORTS[i]
+        self.proxy.sort(col, order)
+        self.sort_btn.setText(name)
+        if save:
+            self.qs.setValue("sort", i)
+
+    def _action(self, text, icon=None, shortcut=None, checkable=False, checked_key="accent", tip=None):
+        a = QAction(text, self)
+        if icon:
+            theme.bind_icon(a, icon, checked_key if checkable else None)
+        if shortcut:
+            a.setShortcut(QKeySequence(shortcut))
+        a.setCheckable(checkable)
+        if tip or shortcut:
+            sc = QKeySequence(shortcut).toString(QKeySequence.SequenceFormat.NativeText) if shortcut else ""
+            a.setToolTip(f"{tip or text}" + (f"  ({sc})" if sc else ""))
+        return a
+
+    def _build_actions(self):
+        self.act_sidebar = self._action("사이드바", "sidebar.left", "Ctrl+Alt+S", True, "label2",
+                                        "사이드바 보기/가리기")
+        self.act_sidebar.toggled.connect(self._toggle_sidebar)
+        self.act_inspector = self._action("인스펙터", "sidebar.right", "Ctrl+Alt+I", True, "label2",
+                                          "인스펙터(상세 정보) 보기/가리기")
+        self.act_inspector.toggled.connect(self._toggle_inspector)
+        self.cb_mil = self._action("군용기", "shield", "Ctrl+1", True, tip="군용기만 보기")
+        self.cb_mil.toggled.connect(self._on_mil)
+        self.cb_trails = self._action("항적", "point.topleft.down.curvedto.point.bottomright.up", "Ctrl+2", True,
+                                      tip="모든 비행기 항적 보기")
+        self.cb_trails.toggled.connect(self._on_trails)
+        self.cb_follow = self._action("따라가기", "location", "Ctrl+3", True, tip="선택한 비행기 따라가기")
+        self.cb_follow.toggled.connect(self._set_follow)
+        self.cb_record = self._action("기록", "record.circle", "Ctrl+R", True, "red", "기록 저장 (SQLite)")
+        self.cb_record.toggled.connect(self._on_record)
+        self.act_refresh = self._action("새로고침", "arrow.clockwise", "F5", tip="지금 새로고침")
+        self.act_refresh.triggered.connect(lambda: self.fetch_now(force=True))
+        self.act_settings = self._action("설정…", None, "Ctrl+,")
+        self.act_settings.setMenuRole(QAction.MenuRole.PreferencesRole)
+        self.act_settings.triggered.connect(self._open_settings)
+        self.act_find = self._action("검색", None, "Ctrl+F")
+        self.act_find.triggered.connect(self._focus_search)
+        self.act_zoom_in = self._action("확대", None, "Ctrl+=")
+        self.act_zoom_in.triggered.connect(lambda: self.map.zoom_at(QPointF(self.map.width() / 2,
+                                                                            self.map.height() / 2), 1))
+        self.act_zoom_out = self._action("축소", None, "Ctrl+-")
+        self.act_zoom_out.triggered.connect(lambda: self.map.zoom_at(QPointF(self.map.width() / 2,
+                                                                             self.map.height() / 2), -1))
+        self.act_deselect = self._action("선택 해제", None, "Esc")
+        self.act_deselect.triggered.connect(self._escape)
+        for a in (self.act_find, self.act_deselect):
+            self.addAction(a)
+
+    def _build_toolbar(self):
+        tb = QToolBar("도구 막대")
+        tb.setObjectName("MainToolbar")
+        tb.setMovable(False)
+        tb.setFloatable(False)
+        tb.setIconSize(QSize(18, 18))
+        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        tb.toggleViewAction().setVisible(False)
+        tb.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
+        self.addToolBar(tb)
+        self.toolbar = tb
+
+        def spacer(w=None):
+            s = QWidget()
+            if w:
+                s.setFixedWidth(w)
+            else:
+                s.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            s.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            return s
+
+        # 앞쪽: 사이드바 버튼 + 제목
+        tb.addAction(self.act_sidebar)
+        tb.addWidget(spacer(6))
+        title = label("ADS-B 비행 추적기", weight="bold")
+        tb.addWidget(title)
+        tb.addWidget(spacer())
+        # 가운데: 자주 쓰는 켜고 끄기 (아이콘 + 글자)
+        for a in (self.cb_mil, self.cb_trails, self.cb_follow, self.cb_record):
+            tb.addAction(a)
+            btn = tb.widgetForAction(a)
+            btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setObjectName("ToggleButton")
+        self.toolbar_record_btn = tb.widgetForAction(self.cb_record)
+        self.toolbar_record_btn.setProperty("tint", "red")
+        tb.addWidget(spacer())
+        # 뒤쪽: 새로고침, 검색, 인스펙터 버튼
+        tb.addAction(self.act_refresh)
+        tb.addWidget(spacer(6))
+        self.search = QLineEdit()
+        self.search.setObjectName("SearchField")
+        self.search.setPlaceholderText("검색")
+        self.search.setToolTip("편명, 등록번호, ICAO 코드, 기종, 스쿼크\nEnter: 찾아서 따라가기 (화면에 없으면 전 세계에서)")
+        self.search.setClearButtonEnabled(True)
+        self.search.setFixedWidth(230)
+        self._search_icon = self.search.addAction(QIcon(), QLineEdit.ActionPosition.LeadingPosition)
+        theme.bind_icon(self._search_icon, "magnifyingglass", size=14, color_key="label2")
+        self.search.textChanged.connect(self._on_search_text)
+        self.search.returnPressed.connect(self._on_search_enter)
+        tb.addWidget(self.search)
+        tb.addWidget(spacer(6))
+        tb.addAction(self.act_inspector)
+        for a in (self.act_sidebar, self.act_refresh, self.act_inspector):
+            tb.widgetForAction(a).setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def _build_menu(self):
+        m = self.menuBar().addMenu("파일")
+        m.addAction(self.act_settings)
+        m.addSeparator()
+        m.addAction(self.cb_record)
+        a = m.addAction("본 비행기 목록 CSV로 내보내기…")
+        a.triggered.connect(lambda: self._export("sightings"))
+        a = m.addAction("위치 기록 CSV로 내보내기…")
+        a.triggered.connect(lambda: self._export("positions"))
+        a = m.addAction("움직임 분석 CSV로 내보내기…")
+        a.triggered.connect(self._export_motion)
+        a = m.addAction("기록 폴더 열기")
+        a.triggered.connect(self._open_data_dir)
+        m.addSeparator()
+        a = m.addAction("끝내기")
+        a.setShortcut(QKeySequence("Ctrl+Q"))
+        a.setMenuRole(QAction.MenuRole.QuitRole)
+        a.triggered.connect(self.close)
+
+        v = self.menuBar().addMenu("보기")
+        v.addAction(self.act_sidebar)
+        v.addAction(self.act_inspector)
+        v.addSeparator()
+        for a in (self.cb_mil, self.cb_trails, self.cb_follow):
+            v.addAction(a)
+        self.act_korean = v.addAction("노선 도시 이름 한국어로")
+        self.act_korean.setCheckable(True)
+        self.act_korean.setChecked(bool(self.cfg["korean_names"]))
+        self.act_korean.setShortcut(QKeySequence("Ctrl+K"))
+        self.act_korean.toggled.connect(self._set_korean_names)
+        mm = v.addMenu("움직임 방식")
+        self._motion_group = QActionGroup(self)
+        self._motion_group.setExclusive(True)
+        self.act_motion = {}
+        for i, (k, name) in enumerate(MOTION_MODES.items()):
+            a = mm.addAction(name)
+            a.setCheckable(True)
+            a.setChecked(k == self.cfg["motion_mode"])
+            a.setShortcut(QKeySequence(f"Ctrl+Alt+{i + 1}"))
+            a.triggered.connect(lambda _=False, k=k: self._set_motion_mode(k))
+            self._motion_group.addAction(a)
+            self.act_motion[k] = a
+        self.act_motion_debug = v.addAction("움직임 분석")
+        self.act_motion_debug.setCheckable(True)
+        self.act_motion_debug.setChecked(bool(self.cfg["motion_debug"]))
+        self.act_motion_debug.setShortcut(QKeySequence("Ctrl+Shift+M"))
+        self.act_motion_debug.toggled.connect(self._set_motion_debug)
+        v.addSeparator()
+        v.addAction(self.act_refresh)
+        v.addAction(self.act_find)
+        v.addSeparator()
+        v.addAction(self.act_zoom_in)
+        v.addAction(self.act_zoom_out)
+        mode = v.addMenu("화면 모드")
+        grp = QActionGroup(mode)
+        self._mode_actions = {}
+        for key, name in (("system", "시스템 설정 따르기"), ("light", "라이트"), ("dark", "다크")):
+            a = mode.addAction(name)
+            a.setCheckable(True)
+            a.setChecked(theme.mode == key)
+            grp.addAction(a)
+            a.triggered.connect(lambda _=False, k=key: self._set_theme(k))
+            self._mode_actions[key] = a
+
+        g = self.menuBar().addMenu("이동")
+        for name, lat, lon, z in PLACES:
+            a = g.addAction(name)
+            a.triggered.connect(lambda _=False, la=lat, lo=lon, zz=z: self.map.center_on(la, lo, zz))
+
+        h = self.menuBar().addMenu("도움말")
+        a = h.addAction("정보")
+        a.setMenuRole(QAction.MenuRole.AboutRole)
+        a.triggered.connect(self._about)
+
+    def _toggle_sidebar(self, on):
+        self.sidebar.setVisible(on)
+        self.qs.setValue("show_sidebar", on)
+
+    def _toggle_inspector(self, on):
+        self.detail.setVisible(on)
+        self.qs.setValue("show_inspector", on)
+
+    def _focus_search(self):
+        self.search.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self.search.selectAll()
+
+    def _escape(self):
+        if self.search.hasFocus() and self.search.text():
+            self.search.clear()
+        elif self.map.selected:
+            self.select(None)
+
+    def _set_theme(self, mode):
+        self.cfg["theme"] = mode
+        self.qs.setValue("theme", mode)
+        theme.set_mode(mode)
+
+    def _on_theme(self):
+        self.tiles.set_dark(theme.dark)
+        a = getattr(self, "_mode_actions", {}).get(theme.mode)
+        if a is not None:
+            a.setChecked(True)
+        self.table.viewport().update()
+        self.map.update()
+        self._refresh_table()
+        style_titlebar(self)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        style_titlebar(self)
+
+    # ---------- 데이터 ----------
+    def fetch_now(self, force=False):
+        if self.fetcher.busy:
+            if force:
+                self._pending_fetch = True  # 지금 조회가 끝나면 바뀐 화면으로 다시 조회
+            return
+        self._pending_fetch = False
+        view = self.map.view_info()
+        if not view["military"] and view["radius_nm"] > 250 and not force:
+            # 넓은 화면(OpenSky / 여러 구역)은 호출 한도 때문에 천천히. 전 세계 조회 1번 = 4크레딧
+            # 익명(하루 400): 60초마다면 1시간 40분에 하루치 끝 → 120초
+            # 계정(하루 4000): 30초마다 = 시간당 480크레딧 → 하루 8시간 넘게 켜 둬도 됨
+            if self.fetcher.opensky.active:
+                min_gap = 30 if view["world"] else 10
+            else:
+                min_gap = 120 if view["world"] else (30 if view["radius_nm"] > 900 else 10)
+            if time.time() - self._last_fetch_time < min_gap:
+                return
+        self._last_fetch_time = time.time()
+        if not view["military"] and view["radius_nm"] <= MAX_RADIUS_NM:
+            # 화면보다 35% 넓게 받아 둠 → 조금 움직이거나 확대해도 다시 안 받아도 됨 (응답이 조금 커지는 대신 호출 수가 줄어듦)
+            view = dict(view)
+            view["radius_nm"] = min(MAX_RADIUS_NM, view["radius_nm"] * 1.35 + 5)
+        self._cov_pending = (view["center"][0], view["center"][1], view["radius_nm"], time.time(),
+                             view["military"], view["world"])
+        self._last_fetch_view = view
+        self.fetcher.fetch(view)
+
+    def _on_view_changed(self):
+        self._touch()
+        self.view_timer.start(700)
+        self._refresh_table()
+
+    def _view_settled(self):
+        self._save_view()
+        if self._view_covered():
+            return  # 이미 받아 둔 범위 안 → 다음 정기 새로고침까지 기다림
+        if self.store.snapshot_age() < SNAPSHOT_MAX_AGE and not self.map.military_only:
+            # 새 지역: 받아 둔 전 세계 미리보기를 흐리게 보여 주고, 새 데이터는 다음 정기 새로고침 때 받음
+            # → 여기저기 둘러봐도 호출이 새로고침 간격에 한 번으로 묶임
+            self.map.update()
+            return
+        self._request_snapshot()  # 미리보기가 없거나 10분 넘었으면 새로 (10분에 한 번까지만)
+        self.fetch_now(force=True)
+
+    def _request_snapshot(self):
+        """전 세계를 한 번에 받아 미리보기로 깔아 둠 (OpenSky 4크레딧, 10분에 한 번까지)."""
+        now = time.time()
+        if self._snap_busy or now - self._snap_tried < SNAPSHOT_MAX_AGE or self._state() in ("idle", "hidden"):
+            return
+        self._snap_busy, self._snap_tried = True, now
+
+        def done(items, note):
+            self._snap_busy = False
+            if items:
+                self.store.set_snapshot(items)
+                self.map.update()
+            else:
+                print("snapshot:", note)
+
+        self.fetcher.snapshot(done)
+
+    def _view_covered(self) -> bool:
+        # 지금 받는 중이면 그 범위로 판단 (끝나면 덮일 화면을 또 요청하지 않게)
+        cov = self._cov_pending if self.fetcher.busy else self._coverage
+        if not cov:
+            return False
+        lat, lon, r, t, mil, world = cov
+        if time.time() - t > self._interval():
+            return False
+        v = self.map.view_info()
+        if v["military"] or mil:
+            return v["military"] == mil  # 군용기 모드는 원래 전 세계를 한 번에 받음
+        if world:
+            return True
+        if v["world"] or v["radius_nm"] > MAX_RADIUS_NM:
+            return False
+        return haversine_nm(lat, lon, *v["center"]) + v["radius_nm"] <= r
+
+    # ---------- 호출 줄이기: 언제 받을지 ----------
+    def _state(self) -> str:
+        if self.isMinimized() or not self.isVisible():
+            return "hidden"
+        idle = self.cfg.get("idle_pause", 15)
+        if idle and time.time() - self._last_input > idle * 60:
+            return "idle"
+        if QApplication.applicationState() != Qt.ApplicationState.ApplicationActive:
+            return "background"
+        return "active"
+
+    def _interval(self) -> float:
+        base = max(3, self.cfg["refresh"])
+        return max(BACKGROUND_INTERVAL, base) if self._state() == "background" else base
+
+    def _tick(self):
+        st = self._state()
+        if st != self._fetch_state:
+            prev, self._fetch_state = self._fetch_state, st
+            if st == "idle":
+                self.status_src.setText(f"{self.cfg['idle_pause']}분 동안 조작이 없어 업데이트를 멈췄어요 · "
+                                        "지도를 움직이거나 클릭하면 다시 시작")
+            elif st == "hidden":
+                self.status_src.setText("창이 내려가 있어 업데이트를 멈췄어요")
+            elif prev in ("idle", "hidden"):
+                self.fetch_now(force=True)  # 돌아오자마자 최신으로
+                return
+        if st in ("idle", "hidden"):
+            return
+        if time.time() - self._last_fetch_time >= self._interval() - 0.05:
+            self.fetch_now()
+
+    def _animate(self):
+        """받은 데이터 사이를 속도/방향으로 메워 비행기를 움직임.
+        다시 그리는 간격 = 빠른 비행기(250m/s)가 화면에서 반 픽셀 움직이는 시간 (최소 33ms = 초당 30번).
+        멀리서 보면 거의 안 움직이니 드물게, 확대하면 자주. 그리는 게 무거우면(비행기가 아주 많으면) 자동으로 늦춤."""
+        m_per_px = 156543.03 * max(0.05, math.cos(math.radians(self.map.center_lat))) / (2 ** self.map.zoom)
+        px_per_s = 250.0 / m_per_px
+        want = int(max(33, min(1000, 500.0 / max(px_per_s, 0.01))))
+        want = int(min(1000, max(want, self.map.paint_ms * 3)))  # 그리기에 쓰는 시간이 1/3을 넘지 않게
+        if abs(self.anim_timer.interval() - want) > 5:
+            self.anim_timer.setInterval(want)
+        if self._fetch_state in ("idle", "hidden") or not self.store.aircraft:
+            return
+        now = time.time()
+        if now - self._last_full_advance >= 1.0:
+            self._last_full_advance = now
+            self.store.advance(now)  # 1초에 한 번은 전부 (목록의 거리 등)
+        else:
+            only = set(self.map._screen_pos)  # 평소엔 화면에 보이는 것만 계산
+            if self.map.selected:
+                only.add(self.map.selected)
+            self.store.advance(now, only)
+        if self.follow and self.map.selected:
+            ac = self.store.aircraft.get(self.map.selected)
+            if ac:
+                self.map.center_lat, self.map.center_lon = ac.lat, ac.lon
+        self.map.update()
+
+    def _touch(self):
+        was_idle = getattr(self, "_fetch_state", None) == "idle"
+        self._last_input = time.time()
+        if was_idle:
+            self._tick()
+
+    def _on_app_state(self, state):
+        if state == Qt.ApplicationState.ApplicationActive:
+            self._touch()
+        self._tick()
+
+    def eventFilter(self, obj, ev):
+        if obj is self.map and ev.type() in (QEvent.Type.Enter, QEvent.Type.MouseButtonPress,
+                                             QEvent.Type.Wheel, QEvent.Type.KeyPress):
+            self._touch()
+        return False
+
+    def _on_data(self, items, desc):
+        self._coverage = cov = self._cov_pending
+        if cov:
+            self.map.live_cover = None if cov[4] else (cov[0], cov[1], cov[2], cov[5])
+            if cov[5] and not cov[4] and desc.startswith("OpenSky"):
+                self.store.set_snapshot(items)  # 전 세계 화면에서 받은 건 미리보기로도 씀 (추가 호출 없음)
+        moved = self.store.ingest(items, desc.split(" | ")[0])
+        if self.recorder is not None:
+            try:
+                visible = [a for a in self.store.aircraft.values() if a.last_seen >= time.time() - 2]
+                self.recorder.record(visible, moved if self.cfg["record_positions"] else None)
+            except Exception as e:
+                self.status_src.setText(f"기록 저장 오류: {e}")
+        msg = f"{time.strftime('%H:%M:%S')}  받은 비행기 {len(items)}대  |  출처: {desc}"
+        st = self._state()
+        if st == "idle":
+            msg += "  |  조작이 없어 업데이트 멈춤"
+        elif st == "hidden":
+            msg += "  |  창이 내려가 있어 업데이트 멈춤"
+        self.status_src.setText(msg)
+        self._run_pending()
+
+    def _on_fail(self, msg):
+        self.status_src.setText(f"{time.strftime('%H:%M:%S')}  데이터 실패: {msg}")
+        self._run_pending()
+
+    def _run_pending(self):
+        if not self._pending_fetch:
+            return
+        if self._state() in ("idle", "hidden") or self._view_covered():
+            self._pending_fetch = False  # 멈춘 상태거나 방금 받은 범위 안이면 다시 안 받음
+            return
+        QTimer.singleShot(400, lambda: self.fetch_now(force=True))
+
+    def _on_store_updated(self):
+        sel = self.store.aircraft.get(self.map.selected) if self.map.selected else None
+        if self.map.selected and sel is None:
+            self.select(None)
+        elif sel is not None:
+            self.detail.set_aircraft(sel)
+            if self.follow:
+                self.map.center_lat, self.map.center_lon = sel.lat, sel.lon
+                self.map.update()
+        self._refresh_table()
+
+    def _refresh_table(self):
+        rows = [a for a in self.store.aircraft.values() if self.map.passes_filter(a) and self.map.is_visible(a, 0)]
+        self._syncing_selection = True
+        self.model.set_rows(rows)
+        if self.map.selected:
+            self._select_row(self.map.selected)
+        self._syncing_selection = False
+        total = len(self.store.aircraft)
+        self.list_label.setText(f"{len(rows):,}")
+        rec = (f"&nbsp;&nbsp;<span style='color:{theme.c('red').name()}'>● 기록 중</span>"
+               if self.recorder else "")
+        self.status_cnt.setText(f"추적 중 {total:,}대{self._watch_text()}{rec}")
+
+    def _select_row(self, hex_):
+        for r in range(self.proxy.rowCount()):
+            idx = self.proxy.index(r, 0)
+            if idx.data(Qt.ItemDataRole.UserRole + 1) == hex_:
+                self.table.selectionModel().select(
+                    idx, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+                self.table.selectionModel().setCurrentIndex(idx, QItemSelectionModel.SelectionFlag.NoUpdate)
+                return
+        self.table.clearSelection()
+
+    # ---------- 선택 / 따라가기 ----------
+    def select(self, hex_):
+        self._touch()
+        self.map.selected = hex_
+        ac = self.store.aircraft.get(hex_) if hex_ else None
+        self.detail.set_aircraft(ac)
+        self._syncing_selection = True
+        if hex_:
+            self._select_row(hex_)
+        else:
+            self.table.clearSelection()
+            self._set_follow(False)
+        self._syncing_selection = False
+        self.map.update()
+
+    def _on_table_select(self, *_):
+        if self._syncing_selection:
+            return
+        idxs = self.table.selectionModel().selectedIndexes()
+        if idxs:
+            self.select(idxs[0].data(Qt.ItemDataRole.UserRole + 1))
+
+    def _center_selected(self, follow=False):
+        ac = self.store.aircraft.get(self.map.selected) if self.map.selected else None
+        if not ac:
+            return
+        self.map.center_on(ac.lat, ac.lon, max(self.map.zoom, 7.0))
+        if follow:
+            self._set_follow(True)
+
+    def _set_follow(self, on):
+        on = bool(on) and self.map.selected is not None
+        self.follow = on
+        if self.cb_follow.isChecked() != on:
+            self.cb_follow.blockSignals(True)
+            self.cb_follow.setChecked(on)
+            self.cb_follow.blockSignals(False)
+        self.detail.set_following(on)
+        if on:
+            self._center_selected()
+
+    def _on_follow_button(self):
+        if self.follow:
+            self._set_follow(False)
+        else:
+            self._center_selected(follow=True)
+
+    # ---------- 검색 ----------
+    def _on_search_text(self, t):
+        self._touch()
+        self.map.filter_text = t.strip().upper()
+        self.map.update()
+        self._refresh_table()
+
+    def _on_search_enter(self):
+        t = self.search.text().strip().upper().replace(" ", "")
+        if not t:
+            return
+        cands = [a for a in self.store.aircraft.values()
+                 if t in (a.flight.upper(), a.reg.upper().replace("-", ""), a.reg.upper(), a.hex.upper())]
+        if not cands:
+            cands = [a for a in self.store.aircraft.values() if self.map.passes_filter(a)]
+        if cands:
+            self._jump_to(cands[0].hex)
+            return
+        # 지금 화면에 없으면 전 세계에서 편명 → 등록번호 → ICAO 코드 순서로 찾기
+        # adsb.fi 먼저 (adsb.lol 은 하루 호출 한도가 작아서 예비)
+        self.status_src.setText(f"'{t}' 전 세계에서 찾는 중…")
+        fi = "https://opendata.adsb.fi/api/v2"
+        lol = "https://api.adsb.lol/v2"
+        urls = [("adsb.fi", f"{fi}/callsign/{t}"), ("adsb.fi", f"{fi}/registration/{t}")]
+        if len(t) == 6 and all(ch in "0123456789ABCDEF" for ch in t):
+            urls.append(("adsb.fi", f"{fi}/hex/{t.lower()}"))
+        if self.fetcher.cooldown.get("adsb.lol", 0) < time.time():
+            urls += [("adsb.lol", f"{lol}/callsign/{t}"), ("adsb.lol", f"{lol}/reg/{t}")]
+        self._global_search(t, urls)
+
+    def _global_search(self, t, urls):
+        if not urls:
+            self.status_src.setText(f"'{t}' 지금 비행 중인 비행기를 찾지 못했어요")
+            return
+        src, url = urls[0]
+
+        def done(status, data, err):
+            items = []
+            if status == 200:
+                try:
+                    items = parse_readsb(data)
+                except Exception:
+                    items = []
+            if items:
+                self.store.ingest(items, src)
+                self._jump_to(items[0]["hex"])
+                self.status_src.setText(f"'{t}' 찾음")
+            else:
+                # adsb.fi 초당 1회 제한 → 다음 요청은 살짝 띄워서
+                QTimer.singleShot(1200, lambda: self._global_search(t, urls[1:]))
+
+        Net.instance().get(url, done, timeout_ms=25000)
+
+    def _jump_to(self, hex_):
+        self.search.blockSignals(True)
+        self.search.clear()
+        self.search.blockSignals(False)
+        self.map.filter_text = ""
+        self.select(hex_)
+        self._center_selected(follow=True)
+
+    # ---------- 필터, 항적, 기록 ----------
+    def _on_mil(self, on):
+        self.map.military_only = on
+        self.map.update()
+        self._refresh_table()
+        self.fetch_now(force=True)
+
+    def _on_trails(self, on):
+        self.map.show_all_trails = on
+        self.map.update()
+
+    def _on_record(self, on):
+        if on:
+            try:
+                self.recorder = Recorder(os.path.join(self.data_dir, "records.sqlite"))
+            except Exception as e:
+                QMessageBox.warning(self, "기록 저장", f"기록 파일을 열지 못했어요: {e}")
+                self.cb_record.setChecked(False)
+                return
+        elif self.recorder:
+            self.recorder.close()
+            self.recorder = None
+        self._refresh_table()
+
+    def _export(self, table):
+        path = os.path.join(self.data_dir, "records.sqlite")
+        if not os.path.exists(path):
+            QMessageBox.information(self, "내보내기", "아직 기록이 없어요. 위쪽 '기록 저장'을 켜 주세요.")
+            return
+        name = "본비행기" if table == "sightings" else "위치기록"
+        out, _ = QFileDialog.getSaveFileName(self, "CSV로 저장",
+                                             os.path.join(os.path.expanduser("~"),
+                                                          f"{name}_{time.strftime('%Y%m%d_%H%M')}.csv"),
+                                             "CSV (*.csv)")
+        if not out:
+            return
+        rec = self.recorder or Recorder(path)
+        try:
+            n = rec.export_csv(table, out)
+        finally:
+            if rec is not self.recorder:
+                rec.close()
+        QMessageBox.information(self, "내보내기", f"{n:,}줄 저장했어요.\n{out}")
+
+    def _open_data_dir(self):
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        QDesktopServices.openUrl(QUrl.fromLocalFile(self.data_dir))
+
+    # ---------- 비상 ----------
+    def _on_emergency(self, ac):
+        txt = ac.emergency_text()
+        self._emergencies = [e for e in self._emergencies if e[0] != ac.hex] + [(ac.hex, ac.label, txt)]
+        live = [e for e in self._emergencies if e[0] in self.store.aircraft]
+        self._emergencies = live
+        more = f"   외 {len(live) - 1}대" if len(live) > 1 else ""
+        self.banner.set_message(f"비상 신호  {ac.squawk}", f"{ac.label}  ·  {txt}{more}")
+        self.banner.show()
+        self.banner.raise_()
+        self.map._place_overlays()
+        if self.cfg["sound"]:
+            QApplication.beep()
+        if self.tray:
+            self.tray.showMessage("비상 스쿼크", f"{ac.label}: {txt}", QSystemTrayIcon.MessageIcon.Warning, 8000)
+
+    def _scan_emergency(self):
+        if not self.cfg["emergency_watch"] or self._sqk_busy:
+            return
+        sq = WATCH_SQUAWKS[self._sqk_i % len(WATCH_SQUAWKS)]
+        self._sqk_i += 1
+        self._sqk_busy = True
+
+        def done(items, note):
+            self._sqk_busy = False
+            if items is None:
+                return
+            self._sqk_ok = time.time()
+            items = [it for it in items if it.get("squawk") == sq]
+            if items:
+                # 화면 밖 비행기도 넣어 둠 → 배너를 누르면 바로 그 비행기로. 계속 안 오면 '신호 끊김' 시간 뒤 지워짐
+                self.store.ingest(items, "adsb.fi (전 세계 비상 감시)")
+
+        self.fetcher.squawk_scan(sq, done)
+
+    def _watch_text(self) -> str:
+        if not self.cfg["emergency_watch"]:
+            return ""
+        if self._sqk_ok and time.time() - self._sqk_ok < SQK_STEP * len(WATCH_SQUAWKS) * 3:
+            return "  ·  전 세계 비상 감시 중"
+        return "  ·  전 세계 비상 감시 연결 안 됨" if self._sqk_i > len(WATCH_SQUAWKS) else ""
+
+    def _show_emergency(self):
+        live = [e for e in self._emergencies if e[0] in self.store.aircraft]
+        if live:
+            self._jump_to(live[-1][0])
+        else:
+            self.banner.hide()
+
+    # ---------- 기타 ----------
+    def _set_korean_names(self, on: bool):
+        """노선 도시 이름 한국어/영어. 인스펙터 링크, 보기 메뉴, 설정 어디서 바꿔도 같이 맞춤."""
+        on = bool(on)
+        self.cfg["korean_names"] = on
+        self.qs.setValue("korean_names", on)
+        self.detail.set_korean_names(on)
+        act = getattr(self, "act_korean", None)
+        if act is not None and act.isChecked() != on:
+            act.setChecked(on)
+
+    def _apply_motion(self):
+        """설정값으로 움직임 방식과 지연 시간을 정함. B 는 새로고침 간격 + 3초 (다음 위치가 올 때까지 기다림)."""
+        mode = self.cfg["motion_mode"]
+        if mode == "a":
+            delay = 0.0
+        elif mode == "b":
+            delay = max(3, self.cfg["refresh"]) + B_EXTRA_DELAY
+        else:
+            delay = max(0.5, self.cfg["motion_delay_ms"] / 1000)
+        self.store.set_motion(mode, delay)
+        self.map.update()
+
+    def _set_motion_mode(self, mode: str):
+        self.cfg["motion_mode"] = mode
+        self.qs.setValue("motion_mode", mode)
+        self._apply_motion()
+        a = self.act_motion.get(mode)
+        if a is not None and not a.isChecked():
+            a.setChecked(True)
+
+    def _set_motion_debug(self, on: bool):
+        self.cfg["motion_debug"] = bool(on)
+        self.qs.setValue("motion_debug", bool(on))
+        self.map.show_motion_debug = bool(on)
+        self.map.update()
+
+    def _export_motion(self):
+        if not self.store.events:
+            QMessageBox.information(self, "움직임 분석", "아직 모은 기록이 없어요. 비행기가 몇 번 업데이트된 뒤에 다시 해 주세요.")
+            return
+        out, _ = QFileDialog.getSaveFileName(self, "움직임 분석 CSV로 저장",
+                                             os.path.join(os.path.expanduser("~"),
+                                                          f"움직임분석_{time.strftime('%Y%m%d_%H%M')}.csv"),
+                                             "CSV (*.csv)")
+        if not out:
+            return
+        ne, ns = self.store.export_motion(out)
+        base, ext = os.path.splitext(out)
+        QMessageBox.information(self, "움직임 분석",
+                                f"새 위치 {ne:,}줄, 화면 속도 {ns:,}줄 저장했어요.\n{out}\n{base}_speed{ext or '.csv'}")
+
+    def _open_settings(self):
+        d = SettingsDialog(self.cfg, self)
+        style_titlebar(d)
+        if d.exec():
+            old_font = (self.cfg["font_family"], self.cfg["font_size"])
+            old_theme = self.cfg["theme"]
+            self.cfg.update(d.values())
+            for k, v in self.cfg.items():
+                self.qs.setValue(k, v)
+            self._touch()
+            self.store.stale_sec = self.cfg["stale"]
+            self.tiles.set_style(self.cfg["tile_style"], self.cfg["custom_tiles"])
+            self.map.show_labels = self.cfg["labels"]
+            self._set_korean_names(bool(self.cfg["korean_names"]))
+            self._set_motion_mode(self.cfg["motion_mode"])
+            self.lookup.planespotters_contact = self.cfg["ps_contact"]
+            self.lookup._photo.clear()
+            self.fetcher.opensky.set_credentials(self.cfg["os_client_id"], self.cfg["os_client_secret"])
+            if (self.cfg["font_family"], self.cfg["font_size"]) != old_font:
+                apply_font(QApplication.instance(), self.cfg["font_family"], self.cfg["font_size"])
+                theme.refresh()  # 글자 크기 단계를 새 글꼴 크기에 맞춰 다시 만듦
+                self.detail.update_fonts()
+                self.table.reset()
+                self._refresh_table()
+            if self.cfg["theme"] != old_theme:
+                theme.set_mode(self.cfg["theme"])
+            self.map.update()
+
+    def _about(self):
+        QMessageBox.about(self, "정보",
+                          "ADS-B 비행 추적기\n\n"
+                          "비행 데이터: adsb.lol, adsb.fi (ODbL), OpenSky Network\n"
+                          "기체, 노선: adsbdb.com\n사진: planespotters.net, airport-data.com\n"
+                          "지도: © OpenStreetMap contributors\n"
+                          "글꼴: Pretendard (SIL Open Font License)\n\n"
+                          "노선 정보는 편명 데이터베이스 기준 예상값이라 실제와 다를 수 있어요.")
+
+    def _save_view(self):
+        self.qs.setValue("zoom", self.map.zoom)
+        self.qs.setValue("lat", self.map.center_lat)
+        self.qs.setValue("lon", self.map.center_lon)
+
+    def closeEvent(self, e):
+        self._save_view()
+        self.qs.setValue("splitter", self.split.saveState())
+        self.qs.sync()
+        for t in (self.refresh_timer, self.anim_timer, self.view_timer):
+            t.stop()
+        if self.recorder:
+            self.recorder.close()
+            self.recorder = None
+        if self.tray:
+            self.tray.hide()
+        Net.instance().shutdown()  # 열린 연결 정리 (안 하면 창은 닫혀도 프로세스가 남을 수 있음)
+        super().closeEvent(e)
+        QApplication.instance().quit()
