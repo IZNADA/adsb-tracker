@@ -476,6 +476,8 @@ class MainWindow(QMainWindow):
         self.act_airports.toggled.connect(self._set_airports)
         a = v.addAction("관심 목록…", self._ask_watchlist)
         a.setShortcut(QKeySequence("Ctrl+Shift+W"))
+        a = v.addAction("통계 (대략)…", self._show_stats)
+        a.setShortcut(QKeySequence("Ctrl+Shift+S"))
         self.act_korean = v.addAction("노선 도시 이름 한국어로")
         self.act_korean.setCheckable(True)
         self.act_korean.setChecked(bool(self.cfg["korean_names"]))
@@ -1165,6 +1167,21 @@ class MainWindow(QMainWindow):
         self.status_src.setText(f"{time.strftime('%H:%M:%S')}  관심 비행기: {names}")
         if self.tray:
             self.tray.showMessage("관심 비행기 나타남", names, QSystemTrayIcon.MessageIcon.Information, 6000)
+
+    def _airline_name(self, code):
+        sd = getattr(self.lookup, "sd", None)
+        a = sd.airline(code + "1") if sd else None  # 캐시에 있을 때만 (없으면 받아 두고 다음 새로고침에 표시)
+        return a["name"] if a else None
+
+    def _show_stats(self):
+        from .stats import StatsDialog
+        if getattr(self, "_stats_dlg", None) is None:
+            self._stats_dlg = StatsDialog(
+                lambda: [a for a in self.store.aircraft.values() if self.map.passes_filter(a)],
+                self._airline_name, self)
+        self._stats_dlg.refresh()
+        self._stats_dlg.show()
+        self._stats_dlg.raise_()
 
     def _set_airports(self, on):
         self.cfg["airports"] = bool(on)
