@@ -20,6 +20,7 @@ from .settings_dialog import SettingsDialog
 from .geo import haversine_nm
 from .sources import MAX_RADIUS_NM, Fetcher, parse_readsb
 from .store import B_EXTRA_DELAY, MOTION_MODES, SNAPSHOT_MAX_AGE, AircraftStore
+from . import table as table_mod
 from .table import SORTS, AircraftDelegate, AircraftTableModel, SortProxy
 from .theme import style_titlebar, theme
 from .tiles import DEFAULT_STYLE, TileManager
@@ -109,8 +110,8 @@ class MainWindow(QMainWindow):
             self.map.set_home(h if len(h) == 2 else None, emit=False)
         except ValueError:
             pass
-        self.map.homeChanged.connect(
-            lambda h: self.qs.setValue("home", f"{h[0]:.5f},{h[1]:.5f}" if h else ""))
+        table_mod.HOME[0] = self.map.home
+        self.map.homeChanged.connect(self._on_home)
         if self.cfg["motion_mode"] not in MOTION_MODES:
             self.cfg["motion_mode"] = "b"
         self._apply_motion()
@@ -1061,6 +1062,11 @@ class MainWindow(QMainWindow):
                           "지도: © OpenStreetMap contributors\n"
                           "글꼴: Pretendard (SIL Open Font License)\n\n"
                           "노선 정보는 편명 데이터베이스 기준 예상값이라 실제와 다를 수 있어요.")
+
+    def _on_home(self, h):
+        """지도 우클릭으로 내 위치를 정하거나 지움 → 저장, 목록 거리 표시."""
+        self.qs.setValue("home", f"{h[0]:.5f},{h[1]:.5f}" if h else "")
+        table_mod.HOME[0] = h
 
     def _save_view(self):
         self.qs.setValue("zoom", self.map.zoom)

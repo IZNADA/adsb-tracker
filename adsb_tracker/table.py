@@ -3,15 +3,27 @@ from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPointF, QRectF, QS
 from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPen
 from PySide6.QtWidgets import QStyle, QStyledItemDelegate
 
+from .geo import bearing_deg, haversine_nm
 from .icons import PLANE
 from .theme import theme
 
-COLUMNS = ["편명", "등록번호", "기종", "고도(ft)", "속도(kt)", "방향", "스쿼크"]
+COLUMNS = ["편명", "등록번호", "기종", "고도(ft)", "속도(kt)", "방향", "스쿼크", "거리(nm)"]
+HOME = [None]  # 내 위치 (lat, lon). 지도에서 정하면 mainwindow가 넣어 줌
+COMPASS = ["북", "북동", "동", "남동", "남", "남서", "서", "북서"]
+
+
+def home_dist(ac):
+    """내 위치에서 (거리 해리, 방위 도) 또는 None."""
+    h = HOME[0]
+    if not h or ac.lat is None:
+        return None
+    return haversine_nm(h[0], h[1], ac.lat, ac.lon), bearing_deg(h[0], h[1], ac.lat, ac.lon)
+
 AC_ROLE = Qt.ItemDataRole.UserRole + 2
 # 정렬 선택지: (이름, 열, 순서)
 SORTS = [("고도 높은 순", 3, Qt.SortOrder.DescendingOrder), ("고도 낮은 순", 3, Qt.SortOrder.AscendingOrder),
          ("속도 빠른 순", 4, Qt.SortOrder.DescendingOrder), ("편명 순", 0, Qt.SortOrder.AscendingOrder),
-         ("기종 순", 2, Qt.SortOrder.AscendingOrder)]
+         ("기종 순", 2, Qt.SortOrder.AscendingOrder), ("내 위치에서 가까운 순", 7, Qt.SortOrder.AscendingOrder)]
 
 
 class AircraftTableModel(QAbstractTableModel):
@@ -55,9 +67,12 @@ class AircraftTableModel(QAbstractTableModel):
                 return f"{ac.track:.0f}°" if ac.track is not None else "-"
             if c == 6:
                 return ac.squawk or "-"
+            if c == 7:
+                d = home_dist(ac)
+                return f"{d[0]:.0f}" if d else "-"
         elif role == Qt.ItemDataRole.UserRole:  # 정렬용 값
             return [ac.flight, ac.reg, ac.type, -1 if ac.ground else (ac.alt if ac.alt is not None else -2),
-                    ac.gs or 0, ac.track or 0, ac.squawk][c]
+                    ac.gs or 0, ac.track or 0, ac.squawk, (home_dist(ac) or (1e9,))[0]][c]
         elif role == Qt.ItemDataRole.UserRole + 1:
             return ac.hex
         elif role == AC_ROLE:
@@ -139,6 +154,9 @@ class AircraftDelegate(QStyledItemDelegate):
         # 오른쪽 숫자 (고도 / 속도)
         alt_txt = "지상" if ac.ground else (f"{ac.alt:,} ft" if ac.alt is not None else "-")
         gs_txt = f"{ac.gs:.0f} kt" if ac.gs is not None else ""
+        d = home_dist(ac)
+        if d:  # 내 위치에서 거리, 방위
+            gs_txt = f"{d[0]:.0f}nm {COMPASS[int((d[1] + 22.5) // 45) % 8]}" + ("  ·  " + gs_txt if gs_txt else "")
         p.setFont(f_num)
         p.setPen(c1)
         aw = QFontMetricsF(f_num).horizontalAdvance(alt_txt)
