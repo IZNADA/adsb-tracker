@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog, QFr
                                QToolBar, QToolButton, QVBoxLayout, QWidget)
 
 from .details import DetailPanel, Lookup
+from .standing import StandingData
 from .fonts import DEFAULT_FAMILY, apply_font
 from .icons import PLANE
 from .mapview import MapView
@@ -93,6 +94,7 @@ class MainWindow(QMainWindow):
         self.fetcher.opensky.set_credentials(self.cfg["os_client_id"], self.cfg["os_client_secret"])
         self.lookup = Lookup(self)
         self.lookup.planespotters_contact = self.cfg["ps_contact"]
+        self.lookup.set_standing(StandingData(os.path.join(data_dir, "standing-data"), self))
         self.recorder: Recorder | None = None
         self.follow = False
         self._syncing_selection = False
@@ -1047,7 +1049,8 @@ class MainWindow(QMainWindow):
         QMessageBox.about(self, "정보",
                           "ADS-B 비행 추적기\n\n"
                           "비행 데이터: adsb.lol, adsb.fi (ODbL), OpenSky Network\n"
-                          "기체, 노선: adsbdb.com\n사진: planespotters.net, airport-data.com\n"
+                          "기체 등록 정보: adsbdb.com\n"
+                          "노선, 공항, 항공사: vradarserver standing-data (CC0)\n사진: planespotters.net, airport-data.com\n"
                           "지도: © OpenStreetMap contributors\n"
                           "글꼴: Pretendard (SIL Open Font License)\n\n"
                           "노선 정보는 편명 데이터베이스 기준 예상값이라 실제와 다를 수 있어요.")

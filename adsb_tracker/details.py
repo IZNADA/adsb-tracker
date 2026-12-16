@@ -15,7 +15,7 @@ from .widgets import ElidedLabel, InfoCard, RoundedImage, StatTile, label, resty
 
 
 class Lookup(QObject):
-    """adsbdb(기체, 노선), planespotters / airport-data(사진) 조회 + 캐시."""
+    """adsbdb(기체), standing-data(노선, 항공사), planespotters / airport-data(사진) 조회 + 캐시."""
     aircraftInfo = Signal(str, object)   # hex, dict|None
     routeInfo = Signal(str, object)      # callsign, dict|None
     photo = Signal(str, object, str, str)  # hex, QPixmap|None, credit, link
@@ -24,6 +24,8 @@ class Lookup(QObject):
         super().__init__(parent)
         self.planespotters_contact = ""
         self._ac, self._route, self._photo = {}, {}, {}
+        self.sd = None
+        self._waiting = set()
 
     def aircraft(self, hex_):
         if hex_ in self._ac:
@@ -44,27 +46,33 @@ class Lookup(QObject):
 
         Net.instance().get(f"https://api.adsbdb.com/v0/aircraft/{hex_}", done)
 
+    def set_standing(self, sd):
+        """standing-data 캐시 연결 (노선, 공항, 항공사). adsbdb 노선은 안 씀 (정확도 문제)."""
+        self.sd = sd
+        sd.ready.connect(self._on_sd_ready)
+
+    def _on_sd_ready(self, _path):
+        for cs in list(self._waiting):
+            self._waiting.discard(cs)
+            self.route(cs)
+
+    def airline(self, callsign):
+        return self.sd.airline(callsign) if self.sd else None
+
     def route(self, callsign):
-        if not callsign:
+        """routeInfo(callsign, {'origin','destination','airports','codes','airline'} | None)"""
+        if not callsign or not self.sd:
             self.routeInfo.emit(callsign, None)
             return
-        if callsign in self._route:
-            self.routeInfo.emit(callsign, self._route[callsign])
+        state, info = self.sd.route(callsign)
+        if state == "pending":
+            self._waiting.add(callsign)
             return
-
-        def done(status, data, err):
-            info = None
-            if status == 200:
-                try:
-                    r = json.loads(data).get("response")
-                    info = r.get("flightroute") if isinstance(r, dict) else None
-                except Exception:
-                    info = None
-            if status in (200, 404):
-                self._route[callsign] = info
-            self.routeInfo.emit(callsign, info)
-
-        Net.instance().get(f"https://api.adsbdb.com/v0/callsign/{callsign}", done)
+        if info:
+            aps = [a or {"icao_code": c} for a, c in zip(info["airports"], info["codes"])]
+            info = dict(info, origin=aps[0], destination=aps[-1], stops=aps[1:-1],
+                        airline=self.sd.airline(callsign) or {})
+        self.routeInfo.emit(callsign, info)
 
     def photo_for(self, hex_, fallback_url=None):
         if hex_ in self._photo:
@@ -160,6 +168,8 @@ class DetailPanel(QWidget):
         self._route_cs = None
         self._route_info = None
         self._route_state = ""
+        self._route_ok = None
+        self._type_src = ""
         self._link = ""
         self._following = False
 
@@ -255,8 +265,9 @@ class DetailPanel(QWidget):
 
         # 묶음 상자
         self.fields = {}
-        for name, rows in (("비행", [("callsign", "편명"), ("vrate", "상승/하강"), ("squawk", "스쿼크")]),
-                           ("기체", [("type", "기종"), ("reg", "등록번호"), ("owner", "운영사"),
+        for name, rows in (("비행", [("callsign", "편명"), ("airline", "항공사"), ("vrate", "상승/하강"),
+                                     ("squawk", "스쿼크")]),
+                           ("기체", [("type", "기종"), ("reg", "등록번호"), ("owner", "등록 소유자"),
                                      ("hex", "ICAO 코드")]),
                            ("위치", [("pos", "좌표"), ("source", "데이터 출처")])):
             lay.addSpacing(18)
@@ -267,6 +278,11 @@ class DetailPanel(QWidget):
             card = InfoCard(rows)
             lay.addWidget(card)
             self.fields.update(card.values)
+        # 데이터 출처, 라이선스 표기
+        lay.addSpacing(14)
+        self.sources_note = label("", role="footnote", tone="secondary", wrap=True)
+        self.sources_note.setContentsMargins(4, 0, 4, 0)
+        lay.addWidget(self.sources_note)
         lay.addStretch(1)
 
         lookup.aircraftInfo.connect(self._on_aircraft)
@@ -320,6 +336,8 @@ class DetailPanel(QWidget):
             self._route_cs = None
             self._route_info = None
             self._route_state = "노선 조회 중…"
+            self._route_ok = None
+            self._type_src = ""
             self._link = ""
             self.photo.set_text("사진 불러오는 중…")
             self.credit.setText("")
@@ -329,7 +347,10 @@ class DetailPanel(QWidget):
         if ac.flight and ac.flight != self._route_cs:
             self._route_cs = ac.flight
             self._route_info = None
+            self._route_ok = None
             self._route_state = "노선 조회 중…"
+            al = self.lookup.airline(ac.flight)
+            self.fields["airline"].setText((al or {}).get("name") or "-")
             self.lookup.route(ac.flight)
         elif not ac.flight and changed:
             self._route_state = "편명 정보 없음"
@@ -374,6 +395,24 @@ class DetailPanel(QWidget):
         self.fields["squawk"].setText(ac.squawk or "-")
         self.fields["pos"].setText(f"{ac.lat:.4f}, {ac.lon:.4f}")
         self.fields["source"].setText(ac.source)
+        if ac.type or ac.desc:
+            self._type_src = ac.source
+        self._update_sources()
+        # 비행기가 움직이면 노선 위치 검사를 다시
+        if self._route_info:
+            ok = self._check_route()
+            if ok != self._route_ok:
+                self._route_ok = ok
+                self._render_route()
+
+    def _update_sources(self):
+        ac = self._last_ac
+        parts = [f"위치: {ac.source if ac else '-'}",
+                 f"기종: {getattr(self, '_type_src', '') or '-'}",
+                 "기체 등록: adsbdb",
+                 "노선, 공항, 항공사: vradarserver standing-data (CC0)",
+                 "도시 이름: 위키데이터 (CC0)"]
+        self.sources_note.setText("데이터 출처\n" + "\n".join(parts))
 
     def _on_aircraft(self, hex_, info):
         if hex_ != self.hex:
@@ -384,15 +423,34 @@ class DetailPanel(QWidget):
             if self.fields["reg"].text() in ("", "-") and info.get("registration"):
                 self.fields["reg"].setText(info["registration"])
             if self.fields["type"].text() in ("", "-"):
-                self.fields["type"].setText(f"{info.get('manufacturer', '')} {info.get('type', '')}".strip())
+                # OpenSky 등 기종이 빈 출처: adsbdb 값으로 채움
+                t = info.get("icao_type") or ""
+                name = f"{info.get('manufacturer', '')} {info.get('type', '')}".strip()
+                self.fields["type"].setText(f"{t} ({name})" if t and name else (t or name or "-"))
+                self._type_src = "adsbdb"
+                self._update_sources()
             url = info.get("url_photo")
         self.lookup.photo_for(hex_, url)
+
+    def _check_route(self):
+        from .standing import plausible
+        ac = self._last_ac
+        info = self._route_info
+        if not ac or not info:
+            return None
+        aps = [a if a and "latitude" in a else None for a in info.get("airports", [])]
+        if any(a is None for a in aps):
+            return None  # 공항 좌표가 없으면 판단 못 함
+        return plausible(ac.lat, ac.lon, aps)
 
     def _on_route(self, cs, info):
         if cs != self._route_cs:
             return
         self._route_info = info
         self._route_state = "" if info else "노선 정보 없음"
+        self._route_ok = self._check_route()
+        if info and not self.fields["airline"].text().strip("-"):
+            self.fields["airline"].setText((info.get("airline") or {}).get("name") or "-")
         self._render_route()
 
     def _render_route(self):
@@ -416,6 +474,17 @@ class DetailPanel(QWidget):
 
         big = f"font-size:{theme.pt('title3'):.1f}pt; font-weight:600"
         acc = theme.c("accent").name()
+        stops = info.get("stops") or []
+        via = (f"<div style='color:{sec}'>경유 {', '.join(code(a) + ' ' + city(a) for a in stops)}</div>"
+               if stops else "")
+        ok = self._route_ok
+        if ok is False:
+            status = (f"<span style='color:{theme.c('orange').name()}'>노선 확인 안 됨</span>"
+                      f" (비행기 위치가 이 노선과 안 맞음)")
+        elif ok is None:
+            status = "예상 노선 (위치 검사 못 함)"
+        else:
+            status = "예상 노선 (위치 확인됨)"
         # 지명 언어 바꾸기: 지금 아닌 쪽을 링크로
         switch = (f"<a href='lang' style='color:{acc}; text-decoration:none'>"
                   f"{'English' if ko else '한국어'}</a>")
@@ -426,11 +495,12 @@ class DetailPanel(QWidget):
             f"&nbsp;→&nbsp;</td>"
             f"<td align='right'><span style='{big}'>{code(d)}</span><br>"
             f"<span style='color:{sec}'>{city(d)}</span></td></tr></table>"
+            f"{via}"
             f"<div style='color:{sec}; font-size:{theme.pt('footnote'):.1f}pt; margin-top:6px'>"
-            f"{html.escape(airline) + '  ·  ' if airline else ''}편명 데이터베이스 기준 예상 노선  ·  {switch}</div>")
+            f"{status}  ·  {switch}</div>")
         # 마우스를 올리면 공항 전체 이름 (한국어, 영어 둘 다)
         tips = []
-        for a in (o, d):
+        for a in [o, *stops, d]:
             ko_name, en_name = placenames.airport_name(a, True), a.get("name") or ""
             tips.append(f"{code(a)}  {ko_name}" + (f" ({en_name})" if en_name and en_name != ko_name else ""))
         self.route.setToolTip("\n→ ".join(tips))
