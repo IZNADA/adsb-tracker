@@ -20,6 +20,12 @@ EMERGENCY_NAMES = {
 }
 TRAIL_MAX = 3000
 EXTRAPOLATE_MAX = 60.0  # 이 시간(초)보다 오래 새 위치가 없으면 더 밀지 않고 멈춤
+EXTRAPOLATE_MAX_HIGH = 120.0  # 1만 ft 위 순항 중이면 방향이 잘 안 바뀌어서 더 오래 밀어도 됨 (수신 범위 가장자리 끊김 대비)
+HIGH_ALT_FT = 10000
+JUMP_M = 3 * 1852       # 화면과 새 위치 차이가 이보다 크면 속도 조절로는 못 메움 → 미끄러지듯 옮김 (순간이동으로 셈)
+GLIDE_SEC = 1.5         # 그 옮기는 시간
+GLIDE_MAX_M = 150 * 1852  # 이보다 멀면 (다른 비행기와 hex 겹침 등) 그냥 바로 옮김
+MLAT_CORR_MIN_SEC, MLAT_CROSS_SEC = 6.0, 4.0  # MLAT 위치는 수십~수백 m 흔들려서 더 천천히 메움
 SNAPSHOT_MAX_AGE = 600.0  # 전 세계 미리보기는 10분까지만 보여 줌 (그 뒤엔 위치가 너무 틀어짐)
 
 
@@ -129,7 +135,9 @@ class Aircraft:
     t_lat: float = 0.0              # 보정 전 계산 위치 (분석 화면용)
     t_lon: float = 0.0
     interp: bool | None = False     # 받은 위치 사이를 잇는 중이면 True, 추정 중이면 False, 첫 위치 전 대기면 None
-    corr: tuple | None = None       # 화면과 새 위치 차이 메우기 (진행방향 m, 옆 m, 걸리는 초, 시작 시각, 방향)
+    corr: tuple | None = None       # 화면과 새 위치 차이 메우기 (진행방향 m, 옆 m, 걸리는 초, 시작 시각, 방향, 옆 메우는 초)
+    glide_until: float = 0.0        # 먼 거리를 미끄러지듯 옮기는 중이면 끝나는 시각 (그동안 속도 측정에서 뺌)
+    mlat: bool = False              # 마지막 위치가 MLAT (여러 수신기 시간차로 계산, ADS-B 보다 흔들림)
     an_prev: tuple | None = None    # 화면 속도 측정용 직전 화면 위치
     trail: deque = field(default_factory=lambda: deque(maxlen=TRAIL_MAX))
 
@@ -166,6 +174,7 @@ class AircraftStore(QObject):
         # 움직임 분석 기록 (보기 → 움직임 분석, 파일 → 움직임 분석 CSV)
         self.events: deque = deque(maxlen=50000)   # 새 위치가 올 때마다 1줄
         self.samples: deque = deque(maxlen=60000)  # 화면 속도 측정 (비행기마다 0.2초 이상 간격)
+        self.jumps: deque = deque(maxlen=5000)     # 3해리 넘게 벌어져 미끄러지듯 옮긴 것 (시각, hex, 거리m, 방식, 지연, 위치 간격)
         self._stats_cache = (0.0, None)
 
     def ingest(self, items: list[dict], source: str) -> list[Aircraft]:
@@ -197,7 +206,9 @@ class AircraftStore(QObject):
                 moved.append(ac)
             self._check_emergency(ac)
 
-        for h in [h for h, a in self.aircraft.items() if now - a.last_seen > self.stale_sec]:
+        # 높이 순항 중인 비행기는 수신 범위 가장자리에서 잠깐 끊겨도 추정 한도(120초)까지는 남겨 둠
+        for h in [h for h, a in self.aircraft.items()
+                  if now - a.last_seen > max(self.stale_sec, self.extrapolate_max(a))]:
             del self.aircraft[h]
             self._alerted.pop(h, None)
         self.advance(now)  # 받은 위치가 몇 초 전 것이면 지금 위치로 맞춰서 보여 줌
@@ -261,12 +272,15 @@ class AircraftStore(QObject):
         rate = float(rate or 0.0)
         ac.turn_rate = max(-4.0, min(4.0, rate)) if abs(rate) >= 0.15 else 0.0
         ac.fix_lat, ac.fix_lon, ac.fix_time, ac.fix_track = d["lat"], d["lon"], t, ac.track
+        ac.mlat = "mlat" in (d.get("pos_src") or "")
         if not had_fix:
             ac.fixes.clear()
         ac.fixes.append((t, d["lat"], d["lon"], ac.gs, ac.track))
         along = cross = None
         if had_fix and not ac.ground:
-            along, cross = self._set_correction(ac, old_lat, old_lon, now)
+            along, cross, jump = self._set_correction(ac, old_lat, old_lon, now)
+            if jump is not None:
+                self.jumps.append((now, ac.hex, jump, self.mode, self.delay, t - prev_t))
         else:
             ac.corr = None
             self._place(ac, now)
@@ -288,7 +302,7 @@ class AircraftStore(QObject):
             return ac.fix_lat, ac.fix_lon, ac.track, False
         last = fx[-1]
         if tr >= last[0]:
-            dt = min(tr - last[0], EXTRAPOLATE_MAX)
+            dt = min(tr - last[0], self.extrapolate_max(ac))
             gs = last[3] if last[3] is not None else ac.gs
             trk = last[4] if last[4] is not None else ac.track
             if ac.ground or not gs or trk is None or dt <= 0:
@@ -312,13 +326,13 @@ class AircraftStore(QObject):
         ac.disp_track = trk if trk is not None else ac.track
         c = ac.corr
         if c:
-            along0, cross0, dur, t0, ctrk = c
+            along0, cross0, dur, t0, ctrk, xdur = c
             tau = now - t0
-            if tau >= max(dur, CROSS_SEC):
+            if tau >= max(dur, xdur):
                 ac.corr = None
             else:
                 a = along0 * (1 - _smooth(min(1.0, max(0.0, tau / dur))))
-                x = cross0 * (1 - _smooth(min(1.0, max(0.0, tau / CROSS_SEC))))
+                x = cross0 * (1 - _smooth(min(1.0, max(0.0, tau / xdur))))
                 r = math.radians(ctrk)
                 dn = a * math.cos(r) - x * math.sin(r)
                 de = a * math.sin(r) + x * math.cos(r)
@@ -330,8 +344,11 @@ class AircraftStore(QObject):
     def _set_correction(self, ac: Aircraft, old_lat: float, old_lon: float, now: float):
         """계산 위치가 바뀌었을 때(새 위치, 방식 변경) 화면이 튀지 않게: 지금 화면 위치에서 출발해 차이를 천천히 없앰.
         진행 방향 차이 → 속도를 실제의 ±15% 안에서 조절해 메움 (smoothstep 이라 최고 변화가 15%)
-        옆 차이 → 2초. 돌려주는 값: (진행방향 차이 m, 옆 차이 m), + 는 화면이 앞섰음/오른쪽."""
+        옆 차이 → 2초 (MLAT 은 4초). 3해리 넘게 벌어지면(데이터 끊겼다 다시 옴 등) 1.5초 동안 미끄러지듯 옮김.
+        돌려주는 값: (진행방향 차이 m, 옆 차이 m, 순간이동 거리 m 또는 None), + 는 화면이 앞섰음/오른쪽.
+        순간이동일 때는 오차 통계를 흐리지 않게 진행방향/옆 차이를 None 으로."""
         ac.corr = None
+        ac.glide_until = 0.0
         self._place(ac, now)
         coslat = max(0.05, math.cos(math.radians(ac.lat)))
         dn = (old_lat - ac.lat) * M_PER_DEG
@@ -339,23 +356,41 @@ class AircraftStore(QObject):
         dist = math.hypot(dn, de)
         trk = ac.disp_track
         v = (ac.gs or 0) * KT
+        xdur = MLAT_CROSS_SEC if ac.mlat else CROSS_SEC
         if trk is None or v < 15:
             along, cross = dist, 0.0
             ctrk = math.degrees(math.atan2(de, dn)) % 360 if dist > 0 else 0.0
-            dur = CROSS_SEC
+            dur = xdur
         else:
             r = math.radians(trk)
             along = dn * math.cos(r) + de * math.sin(r)
             cross = -dn * math.sin(r) + de * math.cos(r)
             ctrk = trk
-            dur = min(CORR_MAX_SEC, max(CORR_MIN_SEC, 1.5 * abs(along) / (CORR_MAX_DEV * v)))
+            dmin = MLAT_CORR_MIN_SEC if ac.mlat else CORR_MIN_SEC
+            dur = min(CORR_MAX_SEC, max(dmin, 1.5 * abs(along) / (CORR_MAX_DEV * v)))
             dur = max(dur, 1.5 * abs(along) / (CORR_HARD_DEV * v))
-        if 0.5 < dist < 3 * 1852:  # 너무 멀면(데이터 끊겼다 다시 옴 등) 그냥 바로 이동
-            ac.corr = (along, cross, dur, now, ctrk)
+        if dist >= JUMP_M:
+            if dist < GLIDE_MAX_M:
+                ac.corr = (along, cross, GLIDE_SEC, now, ctrk, GLIDE_SEC)
+                ac.glide_until = now + GLIDE_SEC
+                ac.an_prev = None
+                self._place(ac, now)
+            else:
+                ac.an_prev = None  # 바로 옮김. 속도 측정이 이 점프를 재지 않게
+            return None, None, dist
+        if dist > 0.5:
+            ac.corr = (along, cross, dur, now, ctrk, xdur)
             self._place(ac, now)
         if trk is None or v < 15:
-            return None, None
-        return along, cross
+            return None, None, None
+        return along, cross, None
+
+    @staticmethod
+    def extrapolate_max(ac: Aircraft) -> float:
+        """마지막 위치에서 몇 초까지 밀어서 추정할지. 높이 순항 중이면 120초, 아니면 60초."""
+        if not ac.ground and ac.alt is not None and ac.alt >= HIGH_ALT_FT:
+            return EXTRAPOLATE_MAX_HIGH
+        return EXTRAPOLATE_MAX
 
     def set_motion(self, mode: str, delay: float):
         """움직임 방식 바꾸기. 비교하기 쉽게 바로 새 위치로 옮김 (천천히 따라가면 그동안의 출렁임이 새 방식 통계에 섞임)."""
@@ -388,9 +423,12 @@ class AircraftStore(QObject):
     # ---------- 움직임 분석 ----------
     def _sample_speed(self, ac: Aircraft, now: float):
         """화면에서 실제로 움직인 속도 / 비행기 속도. 1.0 이면 자연스러움, 출렁이면 부자연스러움."""
+        if now < ac.glide_until + 0.05:
+            ac.an_prev = None  # 미끄러지듯 옮기는 중 → 재지 않음 (순간이동은 따로 셈)
+            return
         pv = ac.an_prev
         if pv is None or ac.ground or not ac.gs or ac.gs < 80 or ac.interp is None \
-                or now - ac.fix_time > EXTRAPOLATE_MAX:
+                or now - ac.fix_time > self.extrapolate_max(ac):
             ac.an_prev = (ac.lat, ac.lon, now)
             return
         dt = now - pv[2]
@@ -417,6 +455,7 @@ class AircraftStore(QObject):
         cur = (self.mode, self.delay)
         ev = [e for e in self.events if now - e[0] <= window and (e[3], e[4]) == cur]
         sm = [s for s in self.samples if now - s[0] <= window and (s[4], s[5]) == cur]
+        jp = [j for j in self.jumps if now - j[0] <= window and (j[3], j[4]) == cur]
         along = [e[7] for e in ev if e[7] is not None]
         cross = [abs(e[8]) for e in ev if e[8] is not None]
         dev = [abs(s[2] - 1) * 100 for s in sm]
@@ -430,6 +469,8 @@ class AircraftStore(QObject):
             "interp_pct": (100.0 * sum(1 for s in sm if s[3]) / len(sm)) if sm else None,
             "ratio_med": q(ratio, 0.5), "ratio_p90": q(ratio, 0.9),
             "mlat_pct": (100.0 * sum(1 for e in ev if "mlat" in e[11]) / len(ev)) if ev else None,
+            "jumps": len(jp), "jump_med_nm": q([j[2] / 1852 for j in jp], 0.5),
+            "jump_max_nm": q([j[2] / 1852 for j in jp], 1.0),
         }
         self._stats_cache = (now, st)
         return st

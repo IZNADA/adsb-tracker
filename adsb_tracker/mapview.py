@@ -687,6 +687,9 @@ class MapView(QWidget):
             ("받은 위치 사이 잇는 비율", f(st['interp_pct'], unit="%")),
             ("위치 간격 속도 불일치", f"중간 {f(st['ratio_med'], unit='%')}  90% {f(st['ratio_p90'], unit='%')}"),
             ("MLAT 비율", f(st['mlat_pct'], unit="%")),
+            ("순간이동 (3해리 넘게)", f"{st['jumps']}번" + (f"  중간 {f(st['jump_med_nm'], '{:.1f}', '해리')}  "
+                                                       f"최대 {f(st['jump_max_nm'], '{:.1f}', '해리')}"
+                                                       if st['jumps'] else "") + "  · 출렁임에서 뺌"),
         ]
         sel = self.store.aircraft.get(self.selected) if self.selected else None
         if sel:
