@@ -1624,16 +1624,22 @@ class MainWindow(QMainWindow):
         self.qs.setValue("lon", self.map.center_lon)
 
     def closeEvent(self, e):
-        self._save_view()
-        self.qs.setValue("geometry", self.saveGeometry())
-        self.qs.sync()
-        for t in (self.refresh_timer, self.anim_timer, self.view_timer):
-            t.stop()
-        if self.recorder:
-            self.recorder.close()
-            self.recorder = None
-        if self.tray:
-            self.tray.hide()
-        Net.instance().shutdown()  # 열린 연결 정리 (안 하면 창은 닫혀도 프로세스가 남을 수 있음)
-        super().closeEvent(e)
+        # 창 닫으면 무조건 프로그램 끝. 중간 정리에서 오류가 나도 끝내기는 꼭 함
+        # (창 모드 exe 는 오류가 안 보여서, 예전엔 창만 사라지고 프로세스가 남을 수 있었음)
+        steps = (self._save_view,
+                 lambda: self.qs.setValue("geometry", self.saveGeometry()),
+                 self.qs.sync,
+                 lambda: [t.stop() for t in (self.refresh_timer, self.anim_timer, self.view_timer)],
+                 lambda: self.recorder and self.recorder.close(),
+                 lambda: self.tray and self.tray.hide(),
+                 lambda: Net.instance().shutdown())  # 열린 연결 정리
+        for step in steps:
+            try:
+                step()
+            except Exception:
+                pass
+        self.recorder = None
+        e.accept()
         QApplication.instance().quit()
+        # 그래도 3초 안에 안 끝나면 강제로 끝냄
+        QTimer.singleShot(3000, lambda: os._exit(0))
