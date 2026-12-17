@@ -202,7 +202,7 @@ class AircraftDelegate(QStyledItemDelegate):
         fmn = QFontMetricsF(f_num)
         uw = fm2.horizontalAdvance(alt_unit)
         p.setFont(f_sub)
-        p.setPen(c3)
+        p.setPen(c2)  # 아래 줄 kt 와 같은 색 (label3 는 너무 어두워 그림자처럼 보였음)
         p.drawText(line1, R | VC, alt_unit)
         p.setFont(f_num)
         p.setPen(c1)
