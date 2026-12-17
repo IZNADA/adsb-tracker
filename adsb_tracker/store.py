@@ -16,7 +16,7 @@ EMERGENCY_SQUAWKS = {
 }
 EMERGENCY_NAMES = {
     "general": "일반 비상", "lifeguard": "환자 이송", "minfuel": "연료 부족",
-    "nordo": "무선 고장", "unlawful": "불법 간섭", "downed": "추락",
+    "nordo": "무선 고장", "unlawful": "불법 간섭", "downed": "추락 신호",
 }
 TRAIL_MAX = 3000
 EXTRAPOLATE_MAX = 60.0  # 이 시간(초)보다 오래 새 위치가 없으면 더 밀지 않고 멈춤
@@ -506,13 +506,12 @@ class AircraftStore(QObject):
             return
         if txt != ac.emer_ok:
             now = time.time()
-            # 비행기가 비상 상태 값까지 직접 보내면 바로 확정. 스쿼크만이면 두 번째 받을 때 확정
-            if ac.emergency == "none":
-                if ac.emer_seen != txt:
-                    ac.emer_seen, ac.emer_seen_t = txt, now
-                    return
-                if now - ac.emer_seen_t < 2:  # 같은 데이터 묶음에서 겹쳐 온 것은 한 번으로 침
-                    return
+            # 스쿼크든 비상 상태 값이든 두 번째 받을 때 확정 (한 번 튄 값에 '추락' 같은 게 뜨지 않게)
+            if ac.emer_seen != txt:
+                ac.emer_seen, ac.emer_seen_t = txt, now
+                return
+            if now - ac.emer_seen_t < 2:  # 같은 데이터 묶음에서 겹쳐 온 것은 한 번으로 침
+                return
             ac.emer_ok = txt
         if self._alerted.get(ac.hex) != txt:
             self._alerted[ac.hex] = txt
