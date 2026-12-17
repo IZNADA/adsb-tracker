@@ -30,12 +30,15 @@
 | 공항 표시 | 노선이 많은 주요 공항 2094곳 (standing-data). 확대할수록 더 많이, 이름표 겹침 방지. `Ctrl+Shift+A` |
 | 관심 목록 | 보기 → 관심 목록(`Ctrl+Shift+W`): 편명, 등록번호, 기종, ICAO 코드 패턴(`KAL0*`, `HL8*`, `A388`). 받아 온 데이터에 나타나면 트레이와 상태 막대로 알림, 같은 비행기는 30분에 한 번. 추가 API 호출 없음 |
 | 통계 (대략) | 보기 → 통계(`Ctrl+Shift+S`): 지금 받은 비행기 수, 고도대, 많은 기종, 많은 항공사. 필터 적용, 5초마다 갱신 |
+| 기록 재생 | 파일 → 기록 재생(`Ctrl+Shift+R`): 기록(`Ctrl+R`)하는 동안 저장한 위치를 지도 아래 시간 막대로 다시 봄. 1/5/20/60/300배, 기록이 5분 넘게 끊기면 다른 구간으로 골라 봄. 재생 중에는 데이터 받기 멈춤 (전 세계 비상 감시는 계속), "실시간으로 돌아가기"로 끝. 위치 저장은 이제 기본 켜짐, 안 움직이는 비행기도 30초마다 저장 |
+| 날씨 레이더 | 보기 → 날씨 레이더(`Ctrl+Shift+D`, 기본 꺼짐): RainViewer 무료 API(키 없음, 개인용 무료, 출처 표시 필수). 가장 최근 장면을 반투명하게, 켜 있을 때만 10분마다 갱신. 레이더 타일은 확대 7까지라 더 확대하면 늘려서 보여 줌 |
+| 움직임 보정 | 화면과 새 위치가 3해리 넘게 벌어지면(데이터 끊겼다 다시 옴 등) 1.5초 동안 미끄러지듯 옮김. 움직임 분석에서 "순간이동"으로 따로 세고 속도 출렁임에서는 뺌. 1만 ft 위 비행기는 새 위치 없이 120초까지 추정하고 그동안 목록에서 안 지움(나머지 60초). MLAT 위치는 더 천천히(옆 4초, 앞뒤 최소 6초) 맞춤 |
 
 ## 조작
 
 - 드래그: 이동, 휠, 지도 위 `+` `-` 버튼, `Ctrl+=` `Ctrl+-`: 확대 축소, `F5`: 지금 새로고침
 - `Ctrl+F`: 검색, `Esc`: 선택 해제, `Ctrl+,`: 설정
-- `Ctrl+1` 군용기만, `Ctrl+2` 모든 항적, `Ctrl+3` 따라가기, `Ctrl+R` 기록, `Ctrl+K` 도시 이름 한국어/영어, `Ctrl+Alt+1/2/3` 움직임 방식 A/B/C, `Ctrl+Shift+M` 움직임 분석
+- `Ctrl+1` 군용기만, `Ctrl+2` 모든 항적, `Ctrl+3` 따라가기, `Ctrl+R` 기록, `Ctrl+K` 도시 이름 한국어/영어, `Ctrl+Alt+1/2/3` 움직임 방식 A/B/C, `Ctrl+Shift+M` 움직임 분석, `Ctrl+Shift+R` 기록 재생, `Ctrl+Shift+D` 날씨 레이더
 - `Ctrl+Alt+S` 사이드바, `Ctrl+Alt+I` 인스펙터 보기/가리기
 - 목록 줄 더블클릭: 그 비행기로 이동하고 따라가기
 - 이동 메뉴: 한국, 동아시아, 유럽, 미국, 인천공항, 김포공항, 전 세계로 바로 이동
@@ -118,4 +121,4 @@ PyInstaller는 크로스 컴파일이 안 돼서 윈도우용은 윈도우에서
 
 ## 데이터 출처
 
-adsb.lol, adsb.fi (ODbL), OpenSky Network, adsbdb.com (등록번호, 기종), vradarserver standing-data (CC0, 노선, 항공사, 공항), planespotters.net, airport-data.com, © OpenStreetMap contributors, 공항 한국어 이름: Wikidata (CC0)
+adsb.lol, adsb.fi (ODbL), OpenSky Network, adsbdb.com (등록번호, 기종), vradarserver standing-data (CC0, 노선, 항공사, 공항), planespotters.net, airport-data.com, © OpenStreetMap contributors, 날씨 레이더: [RainViewer](https://www.rainviewer.com/), 공항 한국어 이름: Wikidata (CC0)
