@@ -23,7 +23,8 @@ from .weather import WeatherLayer
 from .settings_dialog import SettingsDialog
 from .geo import haversine_nm
 from .sources import MAX_RADIUS_NM, Fetcher, parse_readsb
-from .store import B_EXTRA_DELAY, MOTION_MODES, SNAPSHOT_MAX_AGE, AircraftStore
+from .store import B_EXTRA_DELAY, MOTION_MODES, SNAPSHOT_MAX_AGE, TRAIL_MAX, AircraftStore
+from . import history
 from . import table as table_mod
 from . import watch
 from .table import SORTS, AircraftDelegate, AircraftTableModel, ListHeader, SortProxy
@@ -1110,6 +1111,7 @@ class MainWindow(QMainWindow):
         self._syncing_selection = True
         if hex_:
             self._select_row(hex_)
+            self._load_history(hex_)
         else:
             self.table.clearSelection()
             self._set_follow(False)
@@ -1117,6 +1119,26 @@ class MainWindow(QMainWindow):
         self.map.update()
         if self.detail.parent() is self.center:  # 지도 위 카드는 선택했을 때만 보임
             self._apply_layout()
+
+    def _load_history(self, hex_):
+        """처음 잡기 전 경로를 한 번 받아 항적 앞에 붙임 (실시간일 때만, 비행기마다 한 번)."""
+        if self.replay is not None or self.store is not self.live:
+            return
+        done = getattr(self, "_hist_done", None)
+        if done is None:
+            done = self._hist_done = set()
+        if hex_ in done:
+            return
+        done.add(hex_)
+
+        def got(pts):
+            ac = self.live.aircraft.get(hex_)
+            if ac is None or not pts:
+                return
+            if history.merge(ac, pts, TRAIL_MAX):
+                self.map.update()
+
+        history.fetch(hex_, got, self.fetcher.opensky)
 
     def _on_map_click(self, hex_):
         if self._drawer:  # 좁은 창: 지도를 누르면 목록 서랍 닫기
