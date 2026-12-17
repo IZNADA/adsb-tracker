@@ -48,7 +48,7 @@ def main():
             args += ["--icon", png]  # Pillow가 있으면 자동 변환
     else:
         args += ["--onefile"]
-    args += sys.argv[1:]  # 예: python build.py --distpath dist_new (실행 중인 exe 가 있을 때)
+    args += sys.argv[1:]  # exe 는 항상 dist 하나에만. 켜져 있으면 끄고 다시 빌드
     print(" ".join(args))
     subprocess.check_call(args, cwd=ROOT)
     out = sys.argv[sys.argv.index("--distpath") + 1] if "--distpath" in sys.argv[:-1] else "dist"
