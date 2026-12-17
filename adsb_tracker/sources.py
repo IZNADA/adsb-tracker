@@ -162,9 +162,14 @@ def parse_readsb(data: bytes) -> list[dict]:
         srv_now = None
     for a in j.get("ac") or j.get("aircraft") or []:
         lat, lon = a.get("lat"), a.get("lon")
+        seen_pos = a.get("seen_pos")
         if lat is None or lon is None:
             lp = a.get("lastPosition") or {}
             lat, lon = lp.get("lat"), lp.get("lon")
+            seen_pos = lp.get("seen_pos")  # 마지막으로 알던 위치는 나이도 거기 따로 있음 (없으면 0초로 보면 안 됨)
+            if seen_pos is None:
+                continue
+        seen_pos = float(seen_pos or 0)
         if lat is None or lon is None or not a.get("hex"):
             continue
         alt_baro = a.get("alt_baro")
@@ -189,13 +194,13 @@ def parse_readsb(data: bytes) -> list[dict]:
             "gs": a.get("gs"),
             "track": _first(a.get("track"), a.get("true_heading"), a.get("mag_heading")),
             "vrate": _first(a.get("baro_rate"), a.get("geom_rate")),
-            "squawk": a.get("squawk") or "",
+            "squawk": a.get("squawk") or "",  # 없으면 "" → 이전 값 지움 (끝난 7700이 남지 않게)
             "emergency": a.get("emergency") or "none",
             "military": bool((a.get("dbFlags") or 0) & 1),
             "category": a.get("category") or "",
-            "pos_age": float(a.get("seen_pos") or 0),  # 위치를 받은 지 몇 초 됐는지
+            "pos_age": seen_pos,  # 위치를 받은 지 몇 초 됐는지
             "srv_now": srv_now,
-            "pos_time": srv_now - float(a.get("seen_pos") or 0) if srv_now else None,
+            "pos_time": srv_now - seen_pos if srv_now else None,
             "track_rate": a.get("track_rate"),  # 선회율(도/초), 있을 때만
             "pos_src": a.get("type") or "",  # adsb_icao, mlat, tisb... (움직임 분석용. MLAT 은 위치가 흔들림)
         })
@@ -223,14 +228,16 @@ def parse_opensky(data: bytes) -> list[dict]:
                 "gs": s[9] * 1.94384 if s[9] is not None else None,
                 "track": s[10],
                 "vrate": s[11] * 196.85 if s[11] is not None else None,
-                "squawk": s[14] or "",
+                "squawk": s[14],  # OpenSky 는 자주 비어 옴 → None 이면 기존 값 유지
                 "emergency": "none",
                 "military": False,
                 "category": "",
                 # 위치를 받은 지 몇 초 됐는지 (추정 이동에 씀)
-                "pos_age": max(0.0, float(j.get("time") or 0) - float(s[3])) if s[3] and j.get("time") else 0.0,
+                # time_position 이 없으면 15초 넘게 위치가 안 온 것 (last_contact 는 아무 메시지 시각이라 위치 시각으로 못 씀)
+                "pos_age": (max(0.0, float(j.get("time") or 0) - float(s[3])) if s[3] and j.get("time")
+                            else 15.0),
                 "srv_now": j.get("time"),
-                "pos_time": s[3] or s[4],
+                "pos_time": s[3],
             })
         except (IndexError, TypeError, ValueError):
             continue

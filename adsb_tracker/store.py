@@ -187,10 +187,13 @@ class AircraftStore(QObject):
             if ac is None:
                 ac = Aircraft(hex=h, first_seen=now)
                 self.aircraft[h] = ac
-            for k in ("flight", "reg", "type", "desc", "squawk"):
+            for k in ("flight", "reg", "type", "desc"):
                 v = d.get(k)
                 if v:  # OpenSky처럼 정보가 비어 있는 소스가 기존 값을 지우지 않게
                     setattr(ac, k, v)
+            # 스쿼크: readsb 는 없으면 "" 로 줌 → 지움 (끝난 7700이 계속 남지 않게). OpenSky 는 None → 유지
+            if d.get("squawk") is not None:
+                ac.squawk = d["squawk"]
             for k in ("alt", "gs", "track", "vrate"):
                 v = d.get(k)
                 if v is not None:

@@ -179,7 +179,6 @@ class AircraftDelegate(QStyledItemDelegate):
         one = self.density == "compact"
         block = fm1.height() + (0 if one else fm2.height() + 1)
         top = r.top() + (r.height() - block) / 2
-        c3 = QColor(255, 255, 255, 170) if on_accent else theme.c("label3")
         R, L, VC = Qt.AlignmentFlag.AlignRight, Qt.AlignmentFlag.AlignLeft, Qt.AlignmentFlag.AlignVCenter
 
         # 오른쪽 숫자 (고도 / 속도). 단위는 연한 색으로 따로
@@ -187,7 +186,7 @@ class AircraftDelegate(QStyledItemDelegate):
             alt_num, alt_unit = "지상", ""
         else:
             alt_num, alt_unit = (f"{ac.alt:,}", " ft") if ac.alt is not None else ("-", "")
-        gs_txt = f"{ac.gs:.0f} kt" if ac.gs is not None else ""
+        gs_txt = f"{ac.gs:.0f} kt" if ac.gs is not None else "-"
         d = home_dist(ac)
         dist_txt = f"{d[0]:,.0f}nm {COMPASS[int((d[1] + 22.5) // 45) % 8]}" if d else ""
         if self.cols:
@@ -229,7 +228,7 @@ class AircraftDelegate(QStyledItemDelegate):
         # 편명 + 배지
         title = ac.flight or ac.reg or ac.hex.upper()
         p.setFont(f_title)
-        p.setPen(theme.c("red") if emer and not on_accent else c1)
+        p.setPen(theme.c("red_text") if emer and not on_accent else c1)
         room = line1.width() - aw - 10
         badge = ("7500" if ac.squawk == "7500" else ac.squawk or "비상") if emer else ("군용" if ac.military else "")
         bw = QFontMetricsF(f_badge).horizontalAdvance(badge) + 10 if badge else 0
@@ -248,8 +247,7 @@ class AircraftDelegate(QStyledItemDelegate):
                 p.setBrush(col)
             p.drawRoundedRect(br, bh / 2, bh / 2)
             p.setFont(f_badge)
-            col.setAlphaF(1.0)
-            p.setPen(theme.c("on_accent") if on_accent else col)
+            p.setPen(theme.c("on_accent") if on_accent else theme.c("red_text" if emer else "orange_text"))
             p.drawText(br, Qt.AlignmentFlag.AlignCenter, badge)
 
         # 아래 줄: 기종 · 등록번호 (칸 모드에선 기종이 칸에 있으니 등록번호만)

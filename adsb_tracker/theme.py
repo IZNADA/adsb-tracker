@@ -63,6 +63,7 @@ LIGHT = {
     "menu": rgba("#F6F6F6"),
     "tooltip": rgba("#FFFFFF"),
     # 시스템 컬러 (macOS 14/15)
+    "red_text": rgba("#D70015"), "orange_text": rgba("#C93400"),  # 밝은 바탕 글자용 (원색은 대비 2~3.5:1)
     "red": rgba("#FF3B30"), "orange": rgba("#FF9500"), "yellow": rgba("#FFCC00"), "green": rgba("#28CD41"),
     "mint": rgba("#00C7BE"), "teal": rgba("#59ADC4"), "cyan": rgba("#55BEF0"), "blue": rgba("#007AFF"),
     "indigo": rgba("#5856D6"), "purple": rgba("#AF52DE"), "pink": rgba("#FF2D55"), "gray": rgba("#8E8E93"),
@@ -105,6 +106,7 @@ DARK = {
     "shadow": rgba("#000000", 0.45),
     "menu": rgba("#2B2B2B"),
     "tooltip": rgba("#3A3A3A"),
+    "red_text": rgba("#FF453A"), "orange_text": rgba("#FF9F0A"),
     "red": rgba("#FF453A"), "orange": rgba("#FF9F0A"), "yellow": rgba("#FFD60A"), "green": rgba("#32D74B"),
     "mint": rgba("#63E6E2"), "teal": rgba("#6AC4DC"), "cyan": rgba("#5AC8F5"), "blue": rgba("#0A84FF"),
     "indigo": rgba("#5E5CE6"), "purple": rgba("#BF5AF2"), "pink": rgba("#FF375F"), "gray": rgba("#98989D"),
@@ -386,7 +388,7 @@ QToolBar#MainToolbar QToolButton:checked:hover {{ background: {T['fill']}; }}
 QToolBar#MainToolbar QToolButton#ToggleButton {{ padding: 4px 9px 4px 7px; color: {T['label']}; }}
 QToolBar#MainToolbar QToolButton#ToggleButton:checked {{ color: {T['accent']};
         background: {css(rgba(c('accent').name(), 0.15))}; }}
-QToolBar#MainToolbar QToolButton#ToggleButton[tint="red"]:checked {{ color: {T['red']};
+QToolBar#MainToolbar QToolButton#ToggleButton[tint="red"]:checked {{ color: {T['red_text']};
         background: {css(rgba(c('red').name(), 0.15))}; }}
 QMenuBar {{ background: {T['toolbar']}; border: none; padding: 2px 6px 0 6px; }}
 QMenuBar::item {{ background: transparent; padding: 4px 10px; border-radius: 5px; }}
@@ -485,13 +487,13 @@ QLabel[role="t1"] {{ font-weight: 700; }}
 QLabel[role="t2"], QLabel[role="t3"] {{ font-weight: 600; }}
 QLabel[role="num"], ElidedLabel[role="num"] {{ font-weight: 500; }}
 QLabel[role="label"], ElidedLabel[role="label"] {{ font-weight: 500; color: {T['label2']}; }}
-QLabel[role="sub"], ElidedLabel[role="sub"] {{ color: {T['label3']}; }}
+QLabel[role="sub"], ElidedLabel[role="sub"] {{ color: {T['label2']}; }}
 QLabel[role="code"], ElidedLabel[role="code"] {{ font-weight: 500; font-family: "{MONO}"; color: {T['label2']}; }}
 QLabel[weight="semibold"] {{ font-weight: 600; }}
 QLabel[weight="bold"] {{ font-weight: 700; }}
 QLabel[tone="secondary"] {{ color: {T['label2']}; }}
-QLabel[tone="tertiary"] {{ color: {T['label3']}; }}
-QLabel[tone="red"] {{ color: {T['red']}; }}
+QLabel[tone="tertiary"] {{ color: {T['label2']}; }}
+QLabel[tone="red"] {{ color: {T['red_text']}; }}
 QLabel[tone="accent"] {{ color: {T['accent']}; }}
 """
 

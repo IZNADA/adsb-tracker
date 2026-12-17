@@ -107,7 +107,9 @@ class ReplayStore(AircraftStore):
             ac.disp_track = ac.track
             ac.fix_time = ac.last_seen = a[0]
             ac.interp = True
-            ac.emer_ok = ac.emergency_text(raw=True) or ""
+            # 실시간과 같은 규칙: 바로 앞 기록도 같은 스쿼크여야 비상으로 침 (한 번 튄 값 무시)
+            prev_pt = pts[i - 1] if i > 0 else None
+            ac.emer_ok = (ac.emergency_text(raw=True) or "") if prev_pt and prev_pt[6] == a[6] else ""
             ac.source = "기록"
             j0 = bisect.bisect_left(ts_l, t - TRAIL_SEC)
             ac.trail.clear()

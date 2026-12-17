@@ -1086,9 +1086,9 @@ class MainWindow(QMainWindow):
         self._syncing_selection = False
         total = len(self.store.aircraft)
         self.list_label.setText(f"{len(rows):,}")
-        rec = (f"&nbsp;&nbsp;<span style='color:{theme.c('red').name()}'>● 기록 중</span>"
+        rec = (f"&nbsp;&nbsp;<span style='color:{theme.c('red_text').name()}'>● 기록 중</span>"
                if self.recorder else "")
-        flt = (f"&nbsp;&nbsp;<span style='color:{theme.c('orange').name()}'>● 필터 켜짐 (Ctrl+Shift+F 끄기)</span>"
+        flt = (f"&nbsp;&nbsp;<span style='color:{theme.c('orange_text').name()}'>● 필터 켜짐 (Ctrl+Shift+F 끄기)</span>"
                if self.map.filter_active() else "")
         self.status_cnt.setText(f"추적 중 {total:,}대{self._watch_text()}{rec}{flt}")
 

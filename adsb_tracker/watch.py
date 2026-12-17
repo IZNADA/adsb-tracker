@@ -14,10 +14,15 @@ def parse(text: str) -> list[str]:
 def matches(ac, patterns) -> str | None:
     """맞으면 맞은 패턴, 아니면 None."""
     fields = [(ac.flight or "").upper(), (ac.reg or "").upper().replace("-", ""), (ac.reg or "").upper(),
-              (ac.type or "").upper(), (ac.hex or "").upper()]
+              (ac.type or "").upper()]
+    hx = (ac.hex or "").upper()
     for p in patterns:
-        pat = p if any(c in p for c in "*?") else p + "*"
+        wild = any(c in p for c in "*?")
+        pat = p if wild else p + "*"
         if any(f and fnmatch.fnmatchcase(f, pat) for f in fields):
+            return p
+        # ICAO 코드는 정확히 같거나 * ? 를 직접 쓸 때만 (A388 이 미국기 코드 A388xx 에 걸리지 않게)
+        if hx and (fnmatch.fnmatchcase(hx, p) if wild else hx == p):
             return p
     return None
 

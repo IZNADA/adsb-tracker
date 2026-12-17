@@ -37,7 +37,7 @@ def to_html(s: dict) -> str:
             "<tr><td>-</td></tr>"
     bands = [(k, s["bands"].get(k, 0)) for k in ("1만 ft 아래", "1만 ~ 3만 ft", "3만 ft 이상")]
     return (f"<p><b>대략</b>: 지금 받아 둔 비행기만 센 값이에요 (보이는 지역, 데이터 출처에 따라 달라짐)</p>"
-            f"<table>{rows([('전체', s['total']), ('비행 중', s['air']), ('지상', s['ground']), ('군용', s['military']), ('비상 스쿼크', s['emergency'])])}</table>"
+            f"<table>{rows([('전체', s['total']), ('비행 중', s['air']), ('지상', s['ground']), ('군용', s['military']), ('비상', s['emergency'])])}</table>"
             f"<p><b>고도</b></p><table>{rows(bands)}</table>"
             f"<p><b>많은 기종</b></p><table>{rows(s['types'])}</table>"
             f"<p><b>많은 항공사 (편명 앞 3글자)</b></p><table>{rows(s['airlines'])}</table>")

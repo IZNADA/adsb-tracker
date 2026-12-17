@@ -390,9 +390,9 @@ class DetailPanel(QWidget):
         restyle(self.title)
         tags = []
         if emer:
-            tags.append(f"<span style='color:{theme.c('red').name()}'>{emer}</span>")
+            tags.append(f"<span style='color:{theme.c('red_text').name()}'>{emer}</span>")
         if ac.military:
-            tags.append(f"<span style='color:{theme.c('orange').name()}'>군용기</span>")
+            tags.append(f"<span style='color:{theme.c('orange_text').name()}'>군용기</span>")
         if ac.ground:
             tags.append(f"<span style='color:{theme.c('label2').name()}'>지상</span>")
         self.badges.setText("   ".join(tags))
@@ -408,9 +408,11 @@ class DetailPanel(QWidget):
             self.t_alt.set("지상", "", "")
         else:
             self.t_alt.set(_fmt(ac.alt), "ft", f"{ac.alt * 0.3048:,.0f} m" if ac.alt is not None else "")
-        self.t_gs.set(_fmt(ac.gs), "kt", f"{ac.gs * 1.852:,.0f} km/h" if ac.gs else "")
+        self.t_gs.set(_fmt(ac.gs), "kt", f"{ac.gs * 1.852:,.0f} km/h" if ac.gs is not None else "")
         self.t_trk.set(_fmt(ac.track, "°"), "", _compass(ac.track))
-        if ac.vrate:
+        if ac.vrate is None:
+            self.fields["vrate"].setText("-")  # 모름. '수평'이라고 하면 측정한 것처럼 보임
+        elif ac.vrate:
             arrow = "↑" if ac.vrate > 0 else "↓"
             self.fields["vrate"].setText(f"{arrow} {abs(ac.vrate):,.0f} ft/분")
         else:
@@ -514,7 +516,7 @@ class DetailPanel(QWidget):
                if stops else "")
         ok = self._route_ok
         if ok is False:
-            status = (f"<span style='color:{theme.c('orange').name()}'>노선 확인 안 됨</span>"
+            status = (f"<span style='color:{theme.c('orange_text').name()}'>노선 확인 안 됨</span>"
                       f" (비행기 위치가 이 노선과 안 맞음)")
         elif ok is None:
             status = "예상 노선 (위치 검사 못 함)"
