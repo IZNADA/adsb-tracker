@@ -264,7 +264,7 @@ class MapView(QWidget):
         col = QColor(theme.c("accent"))
         col.setAlpha(150)
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.setFont(theme.font("caption1"))
+        p.setFont(theme.font("caption1", zone="map"))
         p0, l0 = math.radians(lat0), math.radians(lon0)
         for r in self.home_rings:
             d = r / EARTH_NM
@@ -297,7 +297,7 @@ class MapView(QWidget):
         w, h = self.width(), self.height()
         col = QColor(theme.c("label2"))
         col.setAlpha(215)
-        p.setFont(theme.font("caption2"))
+        p.setFont(theme.font("caption2", zone="map"))
         fm = QFontMetricsF(p.font())
         taken = []  # 이름표 겹침 방지
         label = self.zoom >= 5.5
@@ -350,7 +350,7 @@ class MapView(QWidget):
                 if prev is not None and abs(prev.x() - q.x()) < self.width() / 2:
                     p.drawLine(prev, q)
                 prev = q
-        p.setFont(theme.font("caption1", 600))
+        p.setFont(theme.font("caption1", 600, zone="map"))
         for lat, lon, code in pts:
             x, y = self.lonlat_to_screen(lon, lat, cw)
             p.setPen(QPen(QColor("white"), 1.5))
@@ -511,7 +511,7 @@ class MapView(QWidget):
         small = self.zoom < 5
         size = 0.75 if small else (1.0 if self.zoom < 8 else 1.15)
         labels = self.show_labels and self.zoom >= 7
-        p.setFont(theme.font("caption2", 600))
+        p.setFont(theme.font("caption2", 600, zone="map"))
         outline = QPen(theme.c("plane_outline"), 1.0)
         outline.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
 
@@ -733,8 +733,8 @@ class MapView(QWidget):
         if sel:
             rows.append(("선택 비행기", f"{sel.label}  {'첫 위치 대기' if sel.interp is None else ('잇는 중' if sel.interp else '추정 중')}  "
                                    f"마지막 위치 {time.time() - sel.fix_time:.1f}초 전"))
-        f_t = theme.font("caption1", 600)
-        f_v = theme.font("caption1", tabular=True)
+        f_t = theme.font("caption1", 600, zone="map")
+        f_v = theme.font("caption1", tabular=True, zone="map")
         fm_t, fm_v = QFontMetricsF(f_t), QFontMetricsF(f_v)
         lw = max(fm_t.horizontalAdvance(k) for k, _ in rows) + 14
         vw = max(fm_v.horizontalAdvance(v) for _, v in rows)
@@ -758,8 +758,8 @@ class MapView(QWidget):
         w, h = self.width(), self.height()
         lab, lab2 = theme.c("material_label"), theme.c("material_label")
         lab2.setAlphaF(lab2.alphaF() * 0.65)
-        f_cap = theme.font("caption2", 600)
-        f_small = theme.font("caption1", tabular=True)
+        f_cap = theme.font("caption2", 600, zone="map")
+        f_small = theme.font("caption1", tabular=True, zone="map")
         fmc = QFontMetricsF(f_cap)
 
         # 고도 범례: 왼쪽 아래 반투명 카드

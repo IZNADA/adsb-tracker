@@ -3,7 +3,7 @@ import json
 
 from PySide6.QtCore import QObject, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QPixmap
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QStackedLayout, QToolButton,
+from PySide6.QtWidgets import (QBoxLayout, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QStackedLayout, QToolButton,
                                QVBoxLayout, QWidget)
 
 import html
@@ -184,10 +184,10 @@ class DetailPanel(QWidget):
         self.empty_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         el.addWidget(self.empty_icon)
         el.addSpacing(6)
-        t = label("선택한 비행기 없음", role="title3", weight="semibold")
+        t = label("선택한 비행기 없음", role="t3")
         t.setAlignment(Qt.AlignmentFlag.AlignCenter)
         el.addWidget(t)
-        s = label("지도나 목록에서 비행기를 클릭하면\n여기에 자세한 정보가 나와요.", role="callout", tone="secondary",
+        s = label("지도나 목록에서 비행기를 클릭하면\n여기에 자세한 정보가 나와요.", role="body", tone="secondary",
                   wrap=True)
         s.setAlignment(Qt.AlignmentFlag.AlignCenter)
         el.addWidget(s)
@@ -207,14 +207,22 @@ class DetailPanel(QWidget):
         scroll.setWidget(body)
         outer.addWidget(scroll)
         self._stack = outer
+        # 두 묶음: 위(머리, 사진, 수치) / 아래(비행, 기체, 위치). 아주 긴 화면에선 좌우 2단 (set_two_columns)
+        root = lay
+        self._cols = QBoxLayout(QBoxLayout.Direction.TopToBottom)
+        self._cols.setSpacing(0)
+        root.addLayout(self._cols)
+        lay = QVBoxLayout()
+        lay.setSpacing(0)
+        self._cols.addLayout(lay)
 
         # 머리
         top = QHBoxLayout()
         top.setSpacing(6)
         title_col = QVBoxLayout()
         title_col.setSpacing(2)
-        self.title = label("", role="title2", weight="bold", selectable=True)
-        self.badges = label("", role="subheadline", weight="semibold")
+        self.title = label("", role="t1", selectable=True)
+        self.badges = label("", role="label")
         self.badges.setTextFormat(Qt.TextFormat.RichText)
         title_col.addWidget(self.title)
         title_col.addWidget(self.badges)
@@ -251,7 +259,7 @@ class DetailPanel(QWidget):
         lay.addWidget(self.photo)
         lay.addSpacing(4)
         self.credit = ElidedLabel("")
-        self.credit.setProperty("role", "footnote")
+        self.credit.setProperty("role", "sub")
         self.credit.setProperty("tone", "secondary")
         lay.addWidget(self.credit)
         lay.addSpacing(12)
@@ -263,6 +271,10 @@ class DetailPanel(QWidget):
         for t in (self.t_alt, self.t_gs, self.t_trk):
             tiles.addWidget(t, 1)
         lay.addLayout(tiles)
+        lay.addStretch(1)
+        lay = QVBoxLayout()
+        lay.setSpacing(0)
+        self._cols.addLayout(lay)
 
         # 묶음 상자
         self.fields = {}
@@ -272,7 +284,7 @@ class DetailPanel(QWidget):
                                      ("hex", "ICAO 코드")]),
                            ("위치", [("pos", "좌표"), ("source", "데이터 출처")])):
             lay.addSpacing(18)
-            h = label(name, role="subheadline", tone="secondary", weight="semibold")
+            h = label(name, role="t3")
             h.setContentsMargins(4, 0, 0, 0)
             lay.addWidget(h)
             lay.addSpacing(6)
@@ -281,15 +293,17 @@ class DetailPanel(QWidget):
             self.fields.update(card.values)
         # 데이터 출처, 라이선스 표기
         lay.addSpacing(14)
-        self.sources_note = label("", role="footnote", tone="secondary", wrap=True)
+        self.sources_note = label("", role="sub", wrap=True)
         self.sources_note.setContentsMargins(4, 0, 4, 0)
         lay.addWidget(self.sources_note)
         lay.addStretch(1)
+        root.addStretch(1)
 
         lookup.aircraftInfo.connect(self._on_aircraft)
         lookup.routeInfo.connect(self._on_route)
         lookup.photo.connect(self._on_photo)
         theme.changed.connect(self._on_theme)
+        theme.fontsChanged.connect(self._on_theme)
         self._on_theme()
         self.set_aircraft(None)
 
@@ -302,6 +316,13 @@ class DetailPanel(QWidget):
             from_store = getattr(self, "_last_ac", None)
             if from_store is not None:
                 self.refresh(from_store)
+
+    def set_two_columns(self, on: bool):
+        """아주 긴 화면(32:9): 위 묶음과 아래 묶음을 좌우로 나란히."""
+        self._cols.setDirection(QBoxLayout.Direction.LeftToRight if on else QBoxLayout.Direction.TopToBottom)
+        self._cols.setSpacing(24 if on else 0)
+        self._cols.setStretch(0, 1 if on else 0)
+        self._cols.setStretch(1, 1 if on else 0)
 
     def update_fonts(self):
         """프로그램 글꼴이 바뀌면 호출 (글자 크기는 스타일시트가 맡으므로 다시 그리기만)."""

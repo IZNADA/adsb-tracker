@@ -26,7 +26,8 @@ from .sources import MAX_RADIUS_NM, Fetcher, parse_readsb
 from .store import B_EXTRA_DELAY, MOTION_MODES, SNAPSHOT_MAX_AGE, AircraftStore
 from . import table as table_mod
 from . import watch
-from .table import SORTS, AircraftDelegate, AircraftTableModel, SortProxy
+from .table import SORTS, AircraftDelegate, AircraftTableModel, ListHeader, SortProxy
+from . import layout as L
 from .theme import style_titlebar, theme
 from .tiles import DEFAULT_STYLE, TileManager
 from .widgets import ElidedLabel, label
@@ -36,7 +37,9 @@ DEFAULTS = {"refresh": 5, "idle_pause": 15, "stale": 90, "tile_style": DEFAULT_S
             "font_family": DEFAULT_FAMILY, "font_size": 0, "theme": "system", "korean_names": True,
             "os_client_id": "", "os_client_secret": "",
             "motion_mode": "b", "motion_delay_ms": 2000, "motion_debug": False, "emergency_watch": True,
-            "airports": True, "weather": False}
+            "airports": True, "weather": False,
+            # 글자 크기 (%): 메뉴와 버튼 / 목록과 상세 / 지도 이름표. 창이 넓으면 목록, 상세 조금 키움
+            "scale_frame": 100, "scale_content": 100, "scale_map": 100, "auto_grow": True}
 WATCH_SQUAWKS = ("7700", "7600", "7500")  # 비상, 무선 고장, 납치
 SQK_STEP = 5.0  # 이 간격마다 하나씩 → 스쿼크마다 15초에 한 번
 UI_VERSION = 4
@@ -45,6 +48,18 @@ BACKGROUND_INTERVAL = 30  # 다른 창을 보고 있을 때 새로고침 간격(
 PLACES = [("한국", 36.0, 127.8, 6.5), ("동아시아", 33.0, 125.0, 4.0), ("유럽", 50.0, 10.0, 4.5),
           ("미국", 39.0, -97.0, 4.0), ("인천공항", 37.46, 126.44, 10.0), ("김포공항", 37.558, 126.79, 11.0),
           ("전 세계", 25.0, 10.0, 2.0)]
+
+
+def apply_scales(cfg: dict):
+    """설정의 구역별 글자 배율(%)을 테마에 넣음. main.py 에서 테마 만들기 전에도 부름."""
+    def pct(k):
+        try:
+            return min(2.0, max(0.7, int(cfg.get(k, 100) or 100) / 100))
+        except (TypeError, ValueError):
+            return 1.0
+    ag = cfg.get("auto_grow", True)
+    theme.set_user_scale(pct("scale_frame"), pct("scale_content"), pct("scale_map"),
+                         ag in (True, "true", "True", 1, "1"))
 
 
 def make_icon() -> QIcon:
@@ -170,24 +185,43 @@ class MainWindow(QMainWindow):
         cl.addWidget(self.replay_bar)
         self.split.addWidget(center)
         self.split.addWidget(self.detail)
+        self.center = center
+        self.stats_panel = None  # 32:9 같은 아주 긴 화면에서만 만듦
         self.sidebar.setMinimumWidth(240)
         self.detail.setMinimumWidth(290)
         self.split.setStretchFactor(0, 0)
         self.split.setStretchFactor(1, 1)
         self.split.setStretchFactor(2, 0)
-        self.split.setSizes([290, 830, 320])
-        st = self.qs.value("splitter")
-        if st is not None:
-            self.split.restoreState(st)
+        self.split.splitterMoved.connect(self._on_split_moved)
+        self.split.installEventFilter(self)
         self.setCentralWidget(self.split)
+
+        # ----- 배치 (창 크기 따라. layout.py) -----
+        self.side_on = self._load("show_sidebar", True)    # 사용자가 켠/끈 상태 (좁은 창의 서랍과는 따로)
+        self.insp_on = self._load("show_inspector", True)
+        self._drawer = False          # 좁은 창에서 목록 서랍 열림
+        self._tier = None             # 지금 배치 단계
+        self._auto_tier = None        # 자동 판단 결과 (줄어들 때 늦게 바뀌게 기억)
+        self._density = None
+        self.layout_choice = str(self.qs.value("layout_choice", "auto"))
+        self.density_choice = str(self.qs.value("density_choice", "auto"))
+        self._side_w_user = self._load("side_w", 0) or None   # 경계선을 끌어 정한 너비
+        self._insp_w_user = self._load("insp_w", 0) or None
+        self._applying = False
 
         self._build_actions()
         self._build_toolbar()
         self._build_menu()
-        self.sidebar.setVisible(self._load("show_sidebar", True))
-        self.detail.setVisible(self._load("show_inspector", True))
-        self.act_sidebar.setChecked(self.sidebar.isVisible())
-        self.act_inspector.setChecked(self.detail.isVisible())
+        theme.fontsChanged.connect(self._on_fonts)
+        geo = self.qs.value("geometry")
+        if geo is None or not self.restoreGeometry(geo):
+            # 처음 켤 때: 지금 모니터의 85% 크기로 가운데
+            scr = self.screen().availableGeometry() if self.screen() else None
+            if scr is not None:
+                w, h = int(scr.width() * 0.85), int(scr.height() * 0.85)
+                self.resize(w, h)
+                self.move(scr.x() + (scr.width() - w) // 2, scr.y() + (scr.height() - h) // 2)
+        self._apply_layout()
 
         self.tray = None
         if QSystemTrayIcon.isSystemTrayAvailable():
@@ -196,7 +230,7 @@ class MainWindow(QMainWindow):
             self.tray.show()
 
         # ----- 연결 -----
-        self.map.aircraftClicked.connect(self.select)
+        self.map.aircraftClicked.connect(self._on_map_click)
         self.map.userPanned.connect(lambda: self._set_follow(False))
         self.map.viewChanged.connect(self._on_view_changed)
         self.store.updated.connect(self._on_store_updated)
@@ -289,8 +323,8 @@ class MainWindow(QMainWindow):
         head = QHBoxLayout()
         head.setContentsMargins(18, 0, 10, 4)
         head.setSpacing(6)
-        head.addWidget(label("화면 안 비행기", role="subheadline", tone="secondary", weight="semibold"))
-        self.list_label = label("", role="subheadline", tone="tertiary", weight="semibold")
+        head.addWidget(label("화면 안 비행기", role="t3"))
+        self.list_label = label("", role="label", tone="tertiary")
         head.addWidget(self.list_label)
         head.addStretch(1)
         self.sort_btn = QToolButton()
@@ -325,7 +359,8 @@ class MainWindow(QMainWindow):
         self.table = QListView()
         self.table.setObjectName("AircraftList")
         self.table.setModel(self.proxy)
-        self.table.setItemDelegate(AircraftDelegate(self.table))
+        self.delegate = AircraftDelegate(self.table)
+        self.table.setItemDelegate(self.delegate)
         self.table.setUniformItemSizes(True)
         self.table.setMouseTracking(True)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -334,6 +369,9 @@ class MainWindow(QMainWindow):
         self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.table.selectionModel().selectionChanged.connect(self._on_table_select)
         self.table.doubleClicked.connect(lambda _: self._center_selected(follow=True))
+        self.list_header = ListHeader(self.table)  # 목록이 넓을 때만 (기종, 거리 칸 제목)
+        self.list_header.hide()
+        lay.addWidget(self.list_header)
         lay.addWidget(self.table, 1)
         self._set_sort(cur, save=False)
 
@@ -346,9 +384,8 @@ class MainWindow(QMainWindow):
         foot.setContentsMargins(16, 7, 14, 9)
         foot.setSpacing(1)
         self.status_src = ElidedLabel("준비")
-        self.status_src.setProperty("role", "footnote")
-        self.status_src.setProperty("tone", "secondary")
-        self.status_cnt = label("", role="footnote", tone="secondary")
+        self.status_src.setProperty("role", "sub")
+        self.status_cnt = label("", role="label")
         self.status_cnt.setTextFormat(Qt.TextFormat.RichText)
         foot.addWidget(self.status_cnt)
         foot.addWidget(self.status_src)
@@ -433,12 +470,14 @@ class MainWindow(QMainWindow):
         tb.addAction(self.act_sidebar)
         tb.addWidget(spacer(6))
         title = label("ADS-B 비행 추적기", weight="bold")
-        tb.addWidget(title)
+        self.tb_title = tb.addWidget(title)
         tb.addWidget(spacer())
-        # 가운데: 자주 쓰는 켜고 끄기 (아이콘 + 글자)
+        # 가운데: 자주 쓰는 켜고 끄기 (아이콘 + 글자. 창이 좁으면 아이콘만)
+        self._tb_toggles = []
         for a in (self.cb_mil, self.cb_trails, self.cb_follow, self.cb_record):
             tb.addAction(a)
             btn = tb.widgetForAction(a)
+            self._tb_toggles.append(btn)
             btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setObjectName("ToggleButton")
@@ -488,6 +527,25 @@ class MainWindow(QMainWindow):
         v = self.menuBar().addMenu("보기")
         v.addAction(self.act_sidebar)
         v.addAction(self.act_inspector)
+        # 배치, 밀도: 기본은 창 크기 따라 자동. 고르면 그걸 계속 씀
+        self.act_layout, self.act_density = {}, {}
+        for title, items, store, key in (("배치", L.LAYOUTS, self.act_layout, "layout_choice"),
+                                         ("목록 밀도", L.DENSITIES, self.act_density, "density_choice")):
+            sm = v.addMenu(title)
+            grp = QActionGroup(sm)
+            cur = getattr(self, key)
+            for i, (k, name) in enumerate(items):
+                a = sm.addAction(name)
+                a.setCheckable(True)
+                a.setChecked(k == cur)
+                grp.addAction(a)
+                a.triggered.connect(lambda _=False, kk=k, kn=key: self._set_layout_choice(kn, kk))
+                store[k] = a
+                if i == 0:
+                    sm.addSeparator()
+        a = v.addAction("패널 너비 자동으로")
+        a.setToolTip("목록, 상세 경계선을 끌어 바꾼 너비를 지우고 창 너비에 맞춤")
+        a.triggered.connect(self._reset_panel_widths)
         v.addSeparator()
         for a in (self.cb_mil, self.cb_trails, self.cb_follow):
             v.addAction(a)
@@ -556,12 +614,210 @@ class MainWindow(QMainWindow):
         a.triggered.connect(self._about)
 
     def _toggle_sidebar(self, on):
-        self.sidebar.setVisible(on)
-        self.qs.setValue("show_sidebar", on)
+        if self._applying:
+            return
+        if self._tier == "narrow":   # 좁은 창: 서랍만 열고 닫음 (평소 설정은 그대로)
+            self._drawer = on
+        else:
+            self.side_on = on
+            self.qs.setValue("show_sidebar", on)
+        self._apply_layout()
 
     def _toggle_inspector(self, on):
-        self.detail.setVisible(on)
+        if self._applying:
+            return
+        self.insp_on = on
         self.qs.setValue("show_inspector", on)
+        self._apply_layout()
+
+    # ---------- 창 크기 따라 배치 (layout.py) ----------
+    def _set_layout_choice(self, key, value):
+        setattr(self, key, value)
+        self.qs.setValue(key, value)
+        self._apply_layout()
+
+    def _reset_panel_widths(self):
+        self._side_w_user = self._insp_w_user = None
+        self.qs.remove("side_w")
+        self.qs.remove("insp_w")
+        self._apply_layout()
+
+    def _on_split_moved(self, *_):
+        """경계선을 끌면 그 너비를 기억 (다음에 켤 때도). 보기 → 패널 너비 자동으로 하면 지움."""
+        if self._applying:
+            return
+        sizes = self.split.sizes()
+        i = self.split.indexOf(self.sidebar)
+        if i >= 0 and self.sidebar.isVisible():
+            self._side_w_user = sizes[i]
+            self.qs.setValue("side_w", sizes[i])
+        i = self.split.indexOf(self.detail)
+        if i >= 0 and self.detail.isVisible():
+            self._insp_w_user = sizes[i]
+            self.qs.setValue("insp_w", sizes[i])
+        self._update_list_mode()
+
+    def _dock(self, w, after=None):
+        """splitter 안으로 (after 위젯 바로 뒤, 없으면 맨 앞)."""
+        if self.split.indexOf(w) >= 0:
+            return
+        w.setProperty("floating", False)
+        w.setProperty("drawer", False)
+        self.split.insertWidget(self.split.indexOf(after) + 1 if after is not None else 0, w)
+        w.style().unpolish(w)
+        w.style().polish(w)
+
+    def _float(self, w, prop):
+        """지도 위에 뜨게 (center 위젯의 자식으로)."""
+        if w.parent() is self.center:
+            return
+        w.setParent(self.center)
+        w.setProperty(prop, True)
+        w.style().unpolish(w)
+        w.style().polish(w)
+
+    def _apply_layout(self):
+        """창 크기(논리 크기)로 배치 단계, 밀도, 패널 너비, 글자 키움을 정해서 적용."""
+        if self._applying or not hasattr(self, "act_sidebar"):
+            return
+        self._applying = True
+        try:
+            w, h = self.width(), self.height()
+            self._auto_tier = L.pick_tier(w, h, self._auto_tier)
+            tier = L.apply_choice(self._auto_tier, self.layout_choice, w)
+            theme.set_grow(L.content_grow(w))
+            if tier != self._tier:
+                if tier == "narrow" or self._tier == "narrow":
+                    self._drawer = False
+                self._tier = tier
+                # 목록: 좁으면 서랍, 아니면 왼쪽 칸
+                if tier == "narrow":
+                    self._float(self.sidebar, "drawer")
+                else:
+                    self._dock(self.sidebar)
+                # 상세: 3칸 이상이면 오른쪽 칸, 아니면 지도 위 카드
+                if tier in ("wide", "xwide", "ultra"):
+                    self._dock(self.detail, self.center)
+                else:
+                    self._float(self.detail, "floating")
+                # 통계: 32:9 같은 아주 긴 화면만
+                if tier == "ultra":
+                    if self.stats_panel is None:
+                        from .stats import StatsPanel
+                        self.stats_panel = StatsPanel(
+                            lambda: [a for a in self.store.aircraft.values()
+                                     if self.map.passes_filter(a) and self.map.is_visible(a, 0)],
+                            self._airline_name)
+                    self.split.addWidget(self.stats_panel)
+                    self.stats_panel.show()
+                elif self.stats_panel is not None:
+                    self.stats_panel.hide()
+                self.detail.set_two_columns(tier == "ultra")
+            # 도구 막대: 좁으면 켜고 끄기 버튼을 아이콘만, 제목 숨김
+            narrow_tb = w < 1100
+            for b in self._tb_toggles:
+                b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly if narrow_tb
+                                     else Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            self.tb_title.setVisible(w >= 960)
+            self.search.setFixedWidth(int((160 if narrow_tb else 230) * theme.zone("frame") / 0.93))
+
+            side_w, insp_w, stats_w = L.panel_widths(w, tier, self.side_on, self.insp_on, self._side_w_user,
+                                                     self._insp_w_user, theme.user_scale.get("content", 1.0))
+            self._side_w, self._insp_w = side_w, insp_w
+            docked_insp = tier in ("wide", "xwide", "ultra")
+            if tier == "narrow":
+                self.sidebar.setVisible(self._drawer)
+            else:
+                self.sidebar.setVisible(self.side_on)
+            self.detail.setVisible(self.insp_on and (docked_insp or bool(self.map.selected)))
+            for act, on in ((self.act_sidebar, self.sidebar.isVisible() if tier != "narrow" else self._drawer),
+                            (self.act_inspector, self.insp_on)):
+                act.setChecked(on)
+            self._stats_w = stats_w
+            self._resize_split()
+            self._place_overlays()
+            # 목록 밀도 (세로 따라)
+            dens = L.pick_density(h, self.density_choice)
+            if dens != self._density:
+                self._density = dens
+                self.delegate.density = dens
+                self._relayout_list()
+            for k, a in self.act_layout.items():
+                a.setChecked(k == self.layout_choice)
+            for k, a in self.act_density.items():
+                a.setChecked(k == self.density_choice)
+        finally:
+            self._applying = False
+        self._update_list_mode()
+
+    def _resize_split(self):
+        """칸 너비 적용 (splitter 순서대로). splitter 자체 크기가 바뀔 때도 다시 부름
+        (창 resizeEvent 시점엔 splitter 가 아직 옛 크기라서)."""
+        if not hasattr(self, "_side_w"):
+            return
+        sizes = []
+        for i in range(self.split.count()):
+            wd = self.split.widget(i)
+            if wd is self.sidebar:
+                sizes.append(self._side_w if not wd.isHidden() else 0)
+            elif wd is self.detail:
+                sizes.append(self._insp_w if not wd.isHidden() else 0)
+            elif wd is self.stats_panel:
+                sizes.append(self._stats_w if not wd.isHidden() else 0)
+            else:
+                sizes.append(0)
+        ci = self.split.indexOf(self.center)
+        sizes[ci] = max(200, self.split.width() - sum(sizes))
+        was = self._applying
+        self._applying = True
+        self.split.setSizes(sizes)
+        self._applying = was
+
+    def _place_overlays(self):
+        """좁은 창에서 지도 위에 뜨는 목록 서랍, 상세 카드 위치."""
+        m = self.map.geometry()
+        if self.sidebar.parent() is self.center:
+            sw = int(min(self._side_w, m.width() * 0.85))
+            self.sidebar.setGeometry(m.x(), m.y(), sw, m.height())
+            self.sidebar.raise_()
+        if self.detail.parent() is self.center:
+            gap = 12
+            cw = int(min(self._insp_w, m.width() - gap * 2))
+            if m.height() > m.width() * 1.2:  # 세로로 긴 지도: 아래쪽에 가로로 넓은 카드
+                cw = m.width() - gap * 2
+                ch = int(m.height() * 0.45)
+                self.detail.setGeometry(m.x() + gap, m.bottom() - ch - gap, cw, ch)
+            elif self._tier == "narrow":  # 아래쪽 카드
+                ch = int(m.height() * 0.55)
+                self.detail.setGeometry(m.right() - cw - gap, m.bottom() - ch - gap, cw, ch)
+            else:                       # 오른쪽에 세로로 긴 카드
+                self.detail.setGeometry(m.right() - cw - gap, m.y() + gap, cw, m.height() - gap * 2)
+            self.detail.raise_()
+
+    def _update_list_mode(self):
+        """목록이 충분히 넓으면 기종, 거리 칸을 따로 그림."""
+        cols = self.sidebar.isVisible() and L.list_columns(self.sidebar.width(), theme.zone("content"))
+        if cols != self.delegate.cols:
+            self.delegate.cols = cols
+            self.table.viewport().update()
+        self.list_header.setVisible(cols)
+        self.list_header.update()
+
+    def _relayout_list(self):
+        self.table.setUniformItemSizes(False)
+        self.table.setUniformItemSizes(True)
+        self.table.doItemsLayout()
+        self.table.viewport().update()
+
+    def _on_fonts(self):
+        """창 너비 따라 본문 글자가 커지거나 작아졌을 때."""
+        self.list_header.updateGeometry()
+        self._relayout_list()
+        self.map.update()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._apply_layout()
 
     def _focus_search(self):
         self.search.setFocus(Qt.FocusReason.ShortcutFocusReason)
@@ -570,6 +826,9 @@ class MainWindow(QMainWindow):
     def _escape(self):
         if self.search.hasFocus() and self.search.text():
             self.search.clear()
+        elif self._drawer:
+            self._drawer = False
+            self._apply_layout()
         elif self.map.selected:
             self.select(None)
 
@@ -746,6 +1005,12 @@ class MainWindow(QMainWindow):
         self._tick()
 
     def eventFilter(self, obj, ev):
+        if obj is self.map and ev.type() == QEvent.Type.Resize and self._tier is not None:
+            self._place_overlays()
+        if obj is self.split and ev.type() == QEvent.Type.Resize:
+            self._resize_split()
+            self._update_list_mode()
+            return False
         if obj is self.map and ev.type() in (QEvent.Type.Enter, QEvent.Type.MouseButtonPress,
                                              QEvent.Type.Wheel, QEvent.Type.KeyPress):
             self._touch()
@@ -850,6 +1115,14 @@ class MainWindow(QMainWindow):
             self._set_follow(False)
         self._syncing_selection = False
         self.map.update()
+        if self.detail.parent() is self.center:  # 지도 위 카드는 선택했을 때만 보임
+            self._apply_layout()
+
+    def _on_map_click(self, hex_):
+        if self._drawer:  # 좁은 창: 지도를 누르면 목록 서랍 닫기
+            self._drawer = False
+            self._apply_layout()
+        self.select(hex_)
 
     def _on_table_select(self, *_):
         if self._syncing_selection:
@@ -1253,7 +1526,8 @@ class MainWindow(QMainWindow):
         d = SettingsDialog(self.cfg, self)
         style_titlebar(d)
         if d.exec():
-            old_font = (self.cfg["font_family"], self.cfg["font_size"])
+            scale_keys = ("font_family", "font_size", "scale_frame", "scale_content", "scale_map", "auto_grow")
+            old_font = tuple(self.cfg[k] for k in scale_keys)
             old_theme = self.cfg["theme"]
             self.cfg.update(d.values())
             for k, v in self.cfg.items():
@@ -1267,11 +1541,14 @@ class MainWindow(QMainWindow):
             self.lookup.planespotters_contact = self.cfg["ps_contact"]
             self.lookup._photo.clear()
             self.fetcher.opensky.set_credentials(self.cfg["os_client_id"], self.cfg["os_client_secret"])
-            if (self.cfg["font_family"], self.cfg["font_size"]) != old_font:
+            if tuple(self.cfg[k] for k in scale_keys) != old_font:
                 apply_font(QApplication.instance(), self.cfg["font_family"], self.cfg["font_size"])
+                apply_scales(self.cfg)
                 theme.refresh()  # 글자 크기 단계를 새 글꼴 크기에 맞춰 다시 만듦
+                self._tier = None  # 패널 너비도 다시
+                self._apply_layout()
                 self.detail.update_fonts()
-                self.table.reset()
+                self._relayout_list()
                 self._refresh_table()
             if self.cfg["theme"] != old_theme:
                 theme.set_mode(self.cfg["theme"])
@@ -1348,7 +1625,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, e):
         self._save_view()
-        self.qs.setValue("splitter", self.split.saveState())
+        self.qs.setValue("geometry", self.saveGeometry())
         self.qs.sync()
         for t in (self.refresh_timer, self.anim_timer, self.view_timer):
             t.stop()

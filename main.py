@@ -5,7 +5,7 @@ from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 
 from adsb_tracker.fonts import DEFAULT_FAMILY, apply_font, load_bundled, system_point_size
-from adsb_tracker.mainwindow import MainWindow
+from adsb_tracker.mainwindow import MainWindow, apply_scales
 from adsb_tracker.theme import theme
 
 
@@ -23,6 +23,8 @@ def main():
     except (TypeError, ValueError):
         size = 0
     apply_font(app, qs.value("font_family", DEFAULT_FAMILY), size)
+    apply_scales({k: qs.value(k) for k in ("scale_frame", "scale_content", "scale_map", "auto_grow")
+                  if qs.value(k) is not None})
     # 색, 스타일: Apple HIG 기준 라이트/다크 (글꼴 크기에 맞춰 글자 크기 단계를 만들므로 글꼴 다음에)
     theme.setup(app, str(qs.value("theme", "system")))
     w = MainWindow()

@@ -37,8 +37,8 @@ def system_point_size() -> float:
 
 
 # 본문 글자 크기(논리 픽셀). Apple 은 macOS 본문 13pt / iOS 17pt, 윈도우 Fluent 는 14px.
-# 모니터를 좀 떨어져서 보는 지도 앱이라 그 사이인 15px 을 기본으로 (Apple 'Large' 단계와 비슷)
-DEFAULT_BODY_PX = 15
+# 글자 단계(12/14/19/26)의 본문 14px 를 기본으로. 창이 넓으면 목록, 상세는 theme 에서 최대 15% 키움
+DEFAULT_BODY_PX = 14
 
 
 def default_point_size() -> float:

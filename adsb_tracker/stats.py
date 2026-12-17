@@ -2,7 +2,7 @@
 from collections import Counter
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QDialog, QLabel, QVBoxLayout
+from PySide6.QtWidgets import QDialog, QLabel, QVBoxLayout, QWidget
 
 from .standing import split_callsign
 
@@ -60,3 +60,36 @@ class StatsDialog(QDialog):
 
     def refresh(self):
         self.label.setText(to_html(compute(self._get(), self._name)))
+
+
+class StatsPanel(QWidget):
+    """32:9 같은 아주 긴 화면에서 오른쪽 끝에 붙는 통계 칸 (화면 안 비행기만)."""
+
+    def __init__(self, get_aircraft, airline_name=None, parent=None):
+        super().__init__(parent)
+        self.setObjectName("StatsPanel")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setMinimumWidth(240)
+        self._get, self._name = get_aircraft, airline_name
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 14)
+        head = QLabel("통계")
+        head.setProperty("role", "t3")
+        lay.addWidget(head)
+        self.label = QLabel()
+        self.label.setTextFormat(Qt.TextFormat.RichText)
+        self.label.setWordWrap(True)
+        self.label.setAlignment(Qt.AlignmentFlag.AlignTop)
+        lay.addWidget(self.label, 1)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.refresh)
+        self.timer.start(5000)
+        self.refresh()
+
+    def refresh(self):
+        if self.isVisible():
+            self.label.setText(to_html(compute(self._get(), self._name)))
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.refresh()

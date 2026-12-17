@@ -110,12 +110,34 @@ DARK = {
     "indigo": rgba("#5E5CE6"), "purple": rgba("#BF5AF2"), "pink": rgba("#FF375F"), "gray": rgba("#98989D"),
 }
 
-# macOS 텍스트 스타일: (Body 13 대비 크기, 굵기)
-TEXT_STYLES = {
-    "largeTitle": (26, 400), "title1": (22, 400), "title2": (17, 400), "title3": (15, 400),
-    "headline": (13, 700), "body": (13, 400), "callout": (12, 400), "subheadline": (11, 400),
-    "footnote": (10, 400), "caption1": (10, 400), "caption2": (10, 500),
+# 글자 단계: 이름 → (본문 14px 기준 크기, 굵기, 자간 %). 크기는 12 / 14 / 19 / 26 네 가지만 씀
+# (비슷한 크기 여러 개 대신, 강조는 굵기와 글자 색 3단계로 나눔)
+TOKENS = {
+    "t1": (26, 700, -2.0),     # 제목1: 상세 맨 위 편명
+    "t2": (19, 600, -1.5),     # 제목2: 공항 코드, 큰 숫자
+    "t3": (14, 600, 0.0),      # 제목3: 구역 제목
+    "body": (14, 400, -0.5),   # 본문
+    "num": (14, 500, 0.0),     # 표, 숫자 (숫자 폭 고정)
+    "label": (12, 500, 1.5),   # 라벨: 항목 이름 (중간 회색)
+    "sub": (12, 400, 0.0),     # 보조: 단위, 시각, 둘째 줄 (연한 회색)
+    "code": (12, 500, 0.0),    # 코드: hex, 좌표 (고정폭)
 }
+# 예전 이름 → 새 단계 (기존 코드가 그대로 돌게)
+ALIAS = {"largeTitle": "t1", "title1": "t1", "title2": "t2", "title3": "t2", "headline": "t3",
+         "callout": "body", "subheadline": "label", "footnote": "sub", "caption1": "sub", "caption2": "label",
+         "caption": "sub"}
+TEXT_STYLES = {**{k: TOKENS[v][:2] for k, v in ALIAS.items()}, **{k: v[:2] for k, v in TOKENS.items()}}
+BODY_PX = 14
+MIN_PX = 11  # 아무리 줄여도 이 아래로는 안 줄임
+
+# 구역 배율 (설정에서 사용자가 곱하는 값과 따로). frame: 메뉴, 도구 막대, 버튼 (거의 고정)
+# content: 목록, 상세 (창이 넓으면 자동으로 조금 커짐), map: 지도 위 이름표, 범례
+ZONE_BASE = {"frame": 0.93, "content": 1.0, "map": 1.0}
+MONO = "Consolas" if sys.platform == "win32" else "Menlo"
+
+
+def token(style: str) -> str:
+    return ALIAS.get(style, style if style in TOKENS else "body")
 
 
 def css(c: QColor) -> str:
@@ -131,9 +153,13 @@ def blend(fg: QColor, bg: QColor) -> QColor:
 
 class ThemeManager(QObject):
     changed = Signal()
+    fontsChanged = Signal()  # 글자 크기만 바뀜 (창 너비 따라 본문 키움 등)
 
     def __init__(self):
         super().__init__()
+        self.user_scale = {"frame": 1.0, "content": 1.0, "map": 1.0}
+        self.auto_grow = True
+        self.grow = 1.0
         self.mode = "system"
         self.T = DARK
         self._app = None
@@ -235,18 +261,49 @@ class ThemeManager(QObject):
     def base_pt(self) -> float:
         return QApplication.font().pointSizeF() or 9.75
 
-    def pt(self, style: str) -> float:
-        """macOS 텍스트 스타일 비율 (본문 13 기준). 다만 보조 글자(캡션, 각주)는 본문의 13/15 아래로 안 줄임
-        → 본문 15px 이면 가장 작은 글자 13px. 위계는 크기보다 색(보조 회색)과 굵기로 나눔 (Apple 방식)."""
-        size, _ = TEXT_STYLES[style]
-        return max(self.base_pt() * 13 / 15, self.base_pt() * size / 13)
+    def zone(self, zone: str = "content") -> float:
+        """구역 배율 = 기본 배율 × 사용자 설정 × (본문 구역만) 창 너비에 따른 자동 키움."""
+        k = ZONE_BASE.get(zone, 1.0) * self.user_scale.get(zone, 1.0)
+        if zone == "content":
+            k *= self.grow
+        return k
 
-    def font(self, style: str = "body", weight: int | None = None, tabular: bool = False) -> QFont:
-        size, w = TEXT_STYLES[style]
+    def pt(self, style: str, zone: str = "content") -> float:
+        """글자 단계 크기 (pt). 본문 14px 기준 비율 × 구역 배율. 가장 작은 글자도 11px 아래로는 안 내려감."""
+        px = TOKENS[token(style)][0]
+        base = self.base_pt()
+        return max(base * MIN_PX / BODY_PX, base * px / BODY_PX * self.zone(zone))
+
+    def set_user_scale(self, frame: float, content: float, map_: float, auto_grow: bool):
+        self.user_scale = {"frame": frame, "content": content, "map": map_}
+        self.auto_grow = auto_grow
+        if not auto_grow:
+            self.grow = 1.0
+
+    def set_grow(self, k: float) -> bool:
+        """창 너비에 따른 본문 키움. 0.025 단위로만 바꿔서 창을 끌 때 스타일시트를 너무 자주 다시 안 만듦.
+        바뀌었으면 True (스타일시트 다시 적용함)."""
+        k = round(k / 0.025) * 0.025 if self.auto_grow else 1.0
+        if abs(k - self.grow) < 1e-6:
+            return False
+        self.grow = k
+        if self._app is not None:
+            self._app.setStyleSheet(self._qss())
+            self.fontsChanged.emit()
+        return True
+
+    def font(self, style: str = "body", weight: int | None = None, tabular: bool = False,
+             zone: str = "content") -> QFont:
+        tk = token(style)
+        _, w, spacing = TOKENS[tk]
         f = QFont(QApplication.font())
-        f.setPointSizeF(self.pt(style))
+        if tk == "code":
+            f.setFamilies([MONO, f.family()])
+        f.setPointSizeF(self.pt(style, zone))
         f.setWeight(QFont.Weight(weight if weight is not None else w))
-        if tabular:
+        if spacing:
+            f.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 100 + spacing)
+        if tabular or tk == "num":
             try:  # 숫자 폭을 같게 (값이 바뀌어도 글자가 흔들리지 않게)
                 f.setFeature(QFont.Tag("tnum"), 1)
             except (AttributeError, TypeError):
@@ -294,8 +351,22 @@ class ThemeManager(QObject):
         check = self._qss_icon("checkmark", c("on_accent"), 12)
         check_menu = self._qss_icon("checkmark", c("label"), 12)
         fs = {k: f"{self.pt(k):.2f}pt" for k in TEXT_STYLES}
+        fr = {k: f"{self.pt(k, 'frame'):.2f}pt" for k in TEXT_STYLES}
+        # 본문 구역(목록, 상세, 통계)은 content 배율, 나머지(메뉴, 도구 막대, 버튼, 설정 창)는 frame 배율
+        zones = ("QWidget#Sidebar", "QWidget#Inspector", "QWidget#StatsPanel")
+        zone_all = ", ".join(f"{z}, {z} QWidget" for z in zones)
+        zone_btn = ", ".join(f"{z} QPushButton" for z in zones)
+        roles = []
+        for k in TEXT_STYLES:
+            sel = f'QLabel[role="{k}"], ElidedLabel[role="{k}"]'
+            roles.append(f"{sel} {{ font-size: {fr[k]}; }}")
+            zsel = ", ".join(f'{z} QLabel[role="{k}"], {z} ElidedLabel[role="{k}"]' for z in zones)
+            roles.append(f"{zsel} {{ font-size: {fs[k]}; }}")
+        roles = "\n".join(roles)
         return f"""
-QWidget {{ color: {T['label']}; }}
+QWidget {{ color: {T['label']}; font-size: {fr['body']}; }}
+{zone_all} {{ font-size: {fs['body']}; }}
+{zone_btn} {{ font-size: {fr['body']}; }}
 QMainWindow, QDialog {{ background: {T['window']}; }}
 QToolTip {{ background: {T['tooltip']}; color: {T['label']}; border: 1px solid {T['separator']};
             border-radius: 6px; padding: 4px 8px; }}
@@ -387,11 +458,11 @@ QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 
 QSplitter::handle {{ background: {T['divider']}; }}
 QWidget#SettingsBar {{ background: {T['window']}; }}
-QLabel[role="footnote"], ElidedLabel[role="footnote"] {{ font-size: {fs['footnote']}; }}
 
 /* 영역 바탕 */
 QWidget#Sidebar {{ background: {T['sidebar']}; }}
 QWidget#Inspector, QWidget#InspectorBody {{ background: {T['content']}; }}
+QWidget#StatsPanel {{ background: {T['sidebar']}; }}
 QScrollArea {{ background: transparent; border: none; }}
 QScrollArea > QWidget > QWidget#InspectorBody {{ background: {T['content']}; }}
 QFrame#Card {{ background: {T['card']}; border: 1px solid {T['card_border']}; border-radius: 10px; }}
@@ -401,18 +472,21 @@ QDialog#Settings QWidget#Pane {{ background: {T['window']}; }}
 QWidget#SettingsTabs {{ background: {T['toolbar']}; border-bottom: 1px solid {T['divider']}; }}
 QToolButton#SettingsTab {{ padding: 4px 10px; color: {T['label2']}; }}
 QToolButton#SettingsTab:checked {{ color: {T['accent']}; }}
-QToolButton#SortButton {{ color: {T['label2']}; padding: 2px 4px; font-size: {fs['subheadline']}; }}
+QWidget#Sidebar QToolButton#SortButton {{ color: {T['label2']}; padding: 2px 4px; font-size: {fs['label']};
+        font-weight: 500; }}
+/* 좁은 창에서 지도 위에 뜨는 상세 카드, 목록 서랍 */
+QWidget#Inspector[floating="true"] {{ border: 1px solid {T['separator']}; border-radius: 12px; }}
+QWidget#Sidebar[drawer="true"] {{ border-right: 1px solid {T['separator']}; }}
 
-/* 글자 스타일 */
-QLabel[role="largeTitle"] {{ font-size: {fs['largeTitle']}; }}
-QLabel[role="title1"] {{ font-size: {fs['title1']}; }}
-QLabel[role="title2"] {{ font-size: {fs['title2']}; }}
-QLabel[role="title3"] {{ font-size: {fs['title3']}; }}
+/* 글자 단계 (크기는 구역별, 굵기와 색은 공통) */
+{roles}
 QLabel[role="headline"] {{ font-weight: 700; }}
-QLabel[role="callout"] {{ font-size: {fs['callout']}; }}
-QLabel[role="subheadline"] {{ font-size: {fs['subheadline']}; }}
-QLabel[role="footnote"] {{ font-size: {fs['footnote']}; }}
-QLabel[role="caption"] {{ font-size: {fs['caption1']}; }}
+QLabel[role="t1"] {{ font-weight: 700; }}
+QLabel[role="t2"], QLabel[role="t3"] {{ font-weight: 600; }}
+QLabel[role="num"], ElidedLabel[role="num"] {{ font-weight: 500; }}
+QLabel[role="label"], ElidedLabel[role="label"] {{ font-weight: 500; color: {T['label2']}; }}
+QLabel[role="sub"], ElidedLabel[role="sub"] {{ color: {T['label3']}; }}
+QLabel[role="code"], ElidedLabel[role="code"] {{ font-weight: 500; font-family: "{MONO}"; color: {T['label2']}; }}
 QLabel[weight="semibold"] {{ font-weight: 600; }}
 QLabel[weight="bold"] {{ font-weight: 700; }}
 QLabel[tone="secondary"] {{ color: {T['label2']}; }}

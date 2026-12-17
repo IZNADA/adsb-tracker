@@ -1,0 +1,556 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>ADS-B 추적기 UI 시안</title>
+<style>
+@font-face { font-family: "Pretendard"; font-weight: 400; src: url("../adsb_tracker/fonts/Pretendard-Regular.otf"); }
+@font-face { font-family: "Pretendard"; font-weight: 500; src: url("../adsb_tracker/fonts/Pretendard-Medium.otf"); }
+@font-face { font-family: "Pretendard"; font-weight: 600; src: url("../adsb_tracker/fonts/Pretendard-SemiBold.otf"); }
+@font-face { font-family: "Pretendard"; font-weight: 700; src: url("../adsb_tracker/fonts/Pretendard-Bold.otf"); }
+
+/* ===== 색 (지금 다크 테마 그대로) ===== */
+:root {
+  --toolbar: #2d2d2d; --window: #323232; --sidebar: #262626; --content: #1e1e1e;
+  --card: rgba(255,255,255,.055); --card-border: rgba(255,255,255,.07);
+  --sep: rgba(255,255,255,.10); --divider: #0f0f0f;
+  --text-1: rgba(255,255,255,.92);  /* 가장 진함: 제목, 값 */
+  --text-2: rgba(255,255,255,.62);  /* 라벨 */
+  --text-3: rgba(255,255,255,.40);  /* 보조: 단위, 날짜 */
+  --fill: rgba(255,255,255,.08); --accent: #0a84ff; --orange: #ff9f0a; --red: #ff453a;
+  --map-bg: #1b1d21; --material: rgba(42,42,42,.88);
+}
+
+/* ===== 글자 토큰: 기본 단계 하나 (12 / 14 / 19 / 26) =====
+   구역마다 --z 배율만 덮어씀. 숫자(px)는 여기서만 씀 */
+.win { --z: 1; }
+/* 크기는 구역마다 그 구역의 --z로 다시 계산해야 배율이 먹음 */
+.win, .zone-frame, .zone-content, .zone-map {
+  --fs-t1: calc(26px * var(--z)); --fs-t2: calc(19px * var(--z));
+  --fs-14: calc(14px * var(--z)); --fs-12: calc(12px * var(--z));
+}
+.zone-frame   { --z: var(--z-frame); }
+.zone-content { --z: var(--z-content); }
+.zone-map     { --z: var(--z-map); }
+
+.t1    { font-size: var(--fs-t1); font-weight: 700; line-height: 1.2;  letter-spacing: -0.02em; color: var(--text-1); }
+.t2    { font-size: var(--fs-t2); font-weight: 600; line-height: 1.3;  letter-spacing: -0.015em; color: var(--text-1); }
+.t3    { font-size: var(--fs-14); font-weight: 600; line-height: 1.4;  letter-spacing: 0; color: var(--text-1); }
+.body  { font-size: var(--fs-14); font-weight: 400; line-height: 1.55; letter-spacing: -0.005em; color: var(--text-1); }
+.num   { font-size: var(--fs-14); font-weight: 500; line-height: 1.4;  font-variant-numeric: tabular-nums; color: var(--text-1); }
+.label { font-size: var(--fs-12); font-weight: 500; line-height: 1.35; letter-spacing: 0.015em; color: var(--text-2); }
+.sub   { font-size: var(--fs-12); font-weight: 400; line-height: 1.35; color: var(--text-3); }
+.code  { font-size: var(--fs-12); font-weight: 500; font-family: Consolas, "Cascadia Mono", Menlo, monospace; color: var(--text-2); }
+.strong { font-weight: 600; }
+
+/* ===== 바깥 (시안 조작 막대) ===== */
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: #111; color: #ddd; font-family: Pretendard, sans-serif; }
+.ctrl { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; padding: 10px 14px; background: #181818;
+        border-bottom: 1px solid #000; font-size: 13px; position: sticky; top: 0; z-index: 10; }
+.ctrl button { background: #2a2a2a; color: #ddd; border: 1px solid #3a3a3a; border-radius: 6px; padding: 4px 9px;
+               font: inherit; cursor: pointer; }
+.ctrl select { background: #2a2a2a; color: #ddd; border: 1px solid #3a3a3a; border-radius: 6px; padding: 3px 6px; font: inherit; }
+.ctrl button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.ctrl label { display: inline-flex; gap: 6px; align-items: center; color: #aaa; }
+.ctrl input[type=range] { width: 90px; }
+.info { color: #8ab4ff; font-weight: 600; }
+.stage { padding: 16px; overflow: hidden; display: flex; justify-content: center; }
+body.fill .stage { padding: 0; }
+body.fill .win { border: none; box-shadow: none; }
+body.nobars #bars, body.nobars .tokens { display: none; }
+body.nobars { overflow: hidden; }
+#showbars { display: none; position: fixed; right: 10px; bottom: 10px; z-index: 20; background: rgba(30,30,30,.9); color: #ddd;
+            border: 1px solid #444; border-radius: 6px; padding: 4px 9px; font: 12px Pretendard, sans-serif; cursor: pointer; }
+body.nobars #showbars { display: block; }
+.scaler { transform-origin: top left; }
+
+/* ===== 프로그램 창 ===== */
+.win { font-family: Pretendard, sans-serif; background: var(--window); color: var(--text-1); display: flex; flex-direction: column;
+       border: 1px solid #000; box-shadow: 0 10px 40px rgba(0,0,0,.6); overflow: hidden; position: relative; }
+
+/* 틀: 메뉴 + 도구 막대 (크기 고정) */
+.menubar { display: flex; gap: 2px; padding: 4px 8px 0; background: var(--toolbar); }
+.menubar span { padding: 4px 10px; border-radius: 5px; font-size: calc(13px * var(--z)); color: var(--text-1); }
+.toolbar { display: flex; align-items: center; gap: 6px; padding: 8px 12px; background: var(--toolbar);
+           border-bottom: 1px solid var(--divider); height: 48px; }
+.win.short .toolbar { height: 38px; padding: 4px 10px; }
+.toolbar .title { font-size: calc(14px * var(--z)); font-weight: 700; letter-spacing: -0.01em; margin: 0 10px 0 4px; white-space: nowrap; }
+.tbtn { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 7px; font-size: calc(13px * var(--z));
+        font-weight: 500; color: var(--text-1); white-space: nowrap; }
+.tbtn:hover { background: var(--fill); }
+.tbtn.on { background: rgba(10,132,255,.18); color: #6cb4ff; }
+.tbtn svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.8; }
+.spacer { flex: 1; }
+.search { display: flex; align-items: center; gap: 6px; background: var(--fill); border-radius: 8px; padding: 6px 10px;
+          width: 240px; font-size: calc(13px * var(--z)); color: var(--text-3); }
+.win.narrow .search { width: 150px; }
+.win.narrow .tbtn .txt { display: none; }
+
+.main { flex: 1; display: flex; min-height: 0; position: relative; }
+
+/* 왼쪽 목록 */
+.side { width: var(--side-w); background: var(--sidebar); border-right: 1px solid var(--divider); display: flex; flex-direction: column; min-height: 0; }
+.side-head { display: flex; align-items: baseline; justify-content: space-between; padding: 14px 16px 10px; }
+.side-head .count { color: var(--text-3); font-weight: 500; margin-left: 6px; }
+.sort { color: var(--text-2); font-size: var(--fs-12); font-weight: 500; }
+.colhead { display: none; padding: 0 16px 6px; gap: 10px; }
+.list { flex: 1; overflow: hidden; padding: 0 8px; }
+.row { display: grid; grid-template-columns: 18px 1fr auto; gap: 10px; align-items: center; padding: 8px 8px; border-radius: 8px; }
+.row + .row { border-top: 1px solid rgba(255,255,255,.04); }
+.row.sel { background: rgba(10,132,255,.22); border-top-color: transparent; }
+.row.sel + .row { border-top-color: transparent; }
+.row .ic { width: 16px; height: 16px; }
+.row .l2 { margin-top: 2px; }
+.row .r { text-align: right; }
+.row .extra { display: none; }
+.win.short .row { padding: 5px 8px; }
+.win.short .row .l2 { display: none; }
+.win.short .row .r .spd { display: none; }
+.win.relaxed .row { padding: 11px 8px; }
+.win.relaxed .row .l2 { margin-top: 3px; }
+.win.relaxed .toolbar { height: 52px; }
+/* 사용자가 끈 패널 */
+.win.no-side .side, .win.no-insp .insp { display: none !important; }
+.win.no-side .drawer-btn { display: none !important; }
+/* 패널 경계선 끌기 */
+.handle { position: absolute; top: 0; bottom: 0; width: 7px; cursor: col-resize; z-index: 4; }
+.handle:hover, .handle.drag { background: rgba(10,132,255,.45); }
+.win.narrow .handle, .win.normal .handle.h-insp { display: none; }
+.win.no-side .handle.h-side, .win.no-insp .handle.h-insp { display: none; }
+/* 보기 메뉴 */
+.menubar span { position: relative; cursor: default; }
+.menubar span.open { background: var(--fill); }
+.vmenu { display: none; position: absolute; left: 0; top: 100%; margin-top: 4px; z-index: 30; min-width: 250px; padding: 5px;
+         background: #2b2b2b; border: 1px solid rgba(255,255,255,.12); border-radius: 8px; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
+.menubar span.open .vmenu { display: block; }
+.vmenu div { padding: 5px 10px 5px 26px; border-radius: 5px; position: relative; white-space: nowrap; color: var(--text-1); }
+.vmenu div:hover { background: var(--accent); color: #fff; }
+.vmenu div.on::before { content: "✓"; position: absolute; left: 9px; }
+.vmenu div.sec { padding: 8px 10px 3px; color: var(--text-3); font-size: .85em; pointer-events: none; }
+.vmenu div.sep { padding: 0; height: 1px; margin: 4px 6px; background: rgba(255,255,255,.1); pointer-events: none; }
+.vmenu kbd { float: right; margin-left: 24px; color: var(--text-3); font: inherit; }
+/* 아주 넓음: 목록에 칸 추가 */
+/* 칸 너비는 모든 줄이 같은 값(글자 크기 비례)이라야 세로로 줄이 맞음 */
+.win.listcols .side {
+  --cols: 18px minmax(0, 1fr) calc(var(--fs-12) * 4) calc(var(--fs-12) * 5.2) calc(var(--fs-14) * 5.6); }
+.win.listcols .row, .win.listcols .colhead { grid-template-columns: var(--cols); }
+.win.listcols .row .extra { display: block; text-align: right; white-space: nowrap; }
+.win.listcols .colhead { display: grid; padding: 0 16px 6px; }
+.colhead .label { white-space: nowrap; }
+.row > div { min-width: 0; }
+.row .num, .row .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 칸이 따로 있을 땐 둘째 줄엔 등록번호만 */
+.win.listcols .row .l2 .ty { display: none; }
+.statusbar { padding: 8px 16px 10px; border-top: 1px solid var(--sep); }
+
+/* 지도 */
+.map { flex: 1; position: relative; background: var(--map-bg); overflow: hidden; min-width: 0; }
+.map svg.bg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.plane { position: absolute; display: flex; align-items: center; gap: 4px; transform: translate(-8px, -8px); white-space: nowrap; }
+.plane svg { width: 17px; height: 17px; filter: drop-shadow(0 0 1px #000); }
+.tag { background: rgba(20,20,22,.78); border-radius: 5px; padding: 1px 5px; font-size: calc(11.5px * var(--z)); font-weight: 600;
+       letter-spacing: .01em; color: #f2f2f2; }
+.pill { position: absolute; background: var(--material); border: 1px solid var(--sep); border-radius: 8px; padding: 5px 9px;
+        backdrop-filter: blur(12px); }
+.legend { left: 14px; bottom: 14px; width: 220px; }
+.legend .bar { height: 5px; border-radius: 3px; margin: 6px 0 4px;
+               background: linear-gradient(90deg,#ff453a,#ff9f0a,#ffd60a,#32d74b,#63e6e2,#0a84ff,#bf5af2); }
+.legend .ticks { display: flex; justify-content: space-between; }
+.zoominfo { left: 14px; top: 12px; }
+.attrib { right: 10px; bottom: 8px; padding: 2px 8px; border-radius: 10px; }
+.drawer-btn { display: none; position: absolute; left: 12px; top: 48px; }
+
+/* 오른쪽 상세 (인스펙터) */
+.insp { width: var(--insp-w); background: var(--content); border-left: 1px solid var(--divider); overflow: hidden; min-height: 0; }
+.insp-in { padding: 18px 18px 24px; max-width: 72ch; }
+.insp .head { display: flex; justify-content: space-between; align-items: flex-start; }
+.close { width: 22px; height: 22px; border-radius: 11px; background: var(--fill); color: var(--text-2); display: grid; place-items: center; font-size: 13px; }
+.airline { margin-top: 2px; }
+.route { display: grid; grid-template-columns: 1fr auto 1fr; align-items: end; margin: 16px 0 4px; gap: 8px; }
+.route .to { text-align: right; }
+.route .arrow { color: var(--accent); padding-bottom: 18px; }
+.ok { color: #63d17c; }
+.follow { margin: 14px 0 16px; background: var(--accent); color: #fff; border-radius: 8px; padding: 8px; text-align: center;
+          font-size: calc(13px * var(--z-frame)); font-weight: 600; }
+.photo { height: 150px; border-radius: 10px; overflow: hidden; position: relative;
+         background: linear-gradient(180deg,#8fa7bd 0%,#c9d5de 55%,#6e7a66 56%,#59644f 100%); }
+.photo .plane-img { position: absolute; left: 18%; top: 34%; width: 64%; height: 24%; border-radius: 40px;
+                    background: linear-gradient(180deg,#fafafa,#d7dbe0); }
+.photo .tail { position: absolute; left: 20%; top: 14%; width: 9%; height: 24%; background: #1767b3; transform: skewX(-18deg); }
+.photo .credit { position: absolute; right: 8px; bottom: 6px; color: rgba(255,255,255,.8); font-size: 10.5px; }
+.win.tall .photo { height: 200px; }
+.win.short .photo { height: 110px; }
+.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 14px 0 6px; }
+.stat { background: var(--card); border: 1px solid var(--card-border); border-radius: 10px; padding: 10px 12px; }
+.stat .v { margin: 3px 0 1px; }
+.stat .v .u { font-size: var(--fs-12); font-weight: 500; color: var(--text-2); margin-left: 2px; }
+.sect { margin-top: 22px; }
+.sect > .t3 { margin: 0 2px 8px; }
+.card { background: var(--card); border: 1px solid var(--card-border); border-radius: 10px; }
+.kv { display: grid; grid-template-columns: 96px 1fr; gap: 12px; padding: 9px 12px; align-items: baseline; }
+.kv + .kv { border-top: 1px solid var(--sep); }
+.kv .v { text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sources { margin-top: 22px; }
+.sources p { margin: 6px 2px 0; }
+
+/* ----- 배치 단계 ----- */
+/* 좁음: 지도만. 목록은 덮어 나오는 서랍, 상세는 지도 위 카드 */
+.win.narrow .side { position: absolute; left: 0; top: 0; bottom: 0; z-index: 3; transform: translateX(-100%);
+                    box-shadow: 8px 0 30px rgba(0,0,0,.5); }
+.win.narrow.drawer .side { transform: none; }
+.win.narrow .drawer-btn { display: block; }
+.win.narrow .insp, .win.normal .insp {
+  position: absolute; right: 12px; top: 12px; bottom: 12px; z-index: 2; border: 1px solid var(--sep); border-radius: 14px;
+  box-shadow: 0 12px 40px rgba(0,0,0,.55); overflow: auto; }
+.win.narrow .insp { left: auto; width: min(360px, calc(100% - 24px)); top: auto; max-height: 55%; }
+.win.narrow .insp .photo, .win.narrow .insp .sources { display: none; }
+/* 극초광폭: 상세를 두 칸으로 + 통계 패널 */
+.win.ultra .insp-in { display: grid; grid-template-columns: 1fr 1fr; gap: 0 22px; max-width: none; }
+.win.ultra .insp-in > .colA { grid-column: 1; }
+.win.ultra .insp-in > .colB { grid-column: 2; }
+.win.ultra .insp-in > .colB > .sect:first-child { margin-top: 0; }
+.extra-panel { display: none; width: 300px; background: var(--sidebar); border-left: 1px solid var(--divider); padding: 18px; }
+.win.ultra .extra-panel { display: block; }
+.bars .b { display: grid; grid-template-columns: 60px 1fr 36px; gap: 8px; align-items: center; margin: 7px 0; }
+.bars .track { height: 6px; background: var(--fill); border-radius: 3px; overflow: hidden; }
+.bars .fill { height: 100%; background: var(--accent); border-radius: 3px; }
+
+/* 토큰 표 */
+.tokens { margin: 0 16px 30px; background: #1a1a1a; border: 1px solid #2a2a2a; border-radius: 10px; padding: 14px 18px; }
+.tokens table { border-collapse: collapse; width: 100%; }
+.tokens td, .tokens th { padding: 7px 10px; border-bottom: 1px solid #2a2a2a; text-align: left; vertical-align: baseline; }
+.tokens th { font-size: 12px; color: #888; font-weight: 500; }
+.tokens .meta { font-size: 12px; color: #999; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+
+<div id="bars">
+<div class="ctrl">
+  <span style="font-weight:700">창 크기</span>
+  <span id="sizes"></span>
+  <button id="hidebars" title="키보드 H">막대 숨기기 (H)</button>
+  <span class="info" id="info"></span>
+</div>
+<div class="ctrl">
+  <span style="font-weight:700">구역별 글자 배율</span>
+  <label>메뉴, 버튼 <input type="range" id="zf" min="0.85" max="1.3" step="0.05" value="0.93"><b id="zfv"></b></label>
+  <label>목록, 상세 <input type="range" id="zc" min="0.85" max="1.4" step="0.05" value="1"><b id="zcv"></b></label>
+  <label>지도 이름표 <input type="range" id="zm" min="0.8" max="1.5" step="0.05" value="1"><b id="zmv"></b></label>
+  <label><input type="checkbox" id="auto" checked> 창 너비 따라 본문 키우기 (1400→2560에서 최대 ×1.15)</label>
+</div>
+<div class="ctrl">
+  <span style="font-weight:700">프로그램 설정</span>
+  <span style="color:#888">(실제 프로그램에선 메뉴 "보기"에 들어감. 시안의 "보기" 메뉴를 눌러도 됨)</span>
+  <label>배치 <select id="selLayout"><option value="auto">자동</option><option value="map">지도만</option><option value="two">목록 + 지도</option><option value="three">3칸</option></select></label>
+  <label>밀도 <select id="selDensity"><option value="auto">자동</option><option value="compact">촘촘</option><option value="normal">보통</option><option value="relaxed">여유</option></select></label>
+  <label><input type="checkbox" id="chkSide" checked> 목록 (Ctrl+1)</label>
+  <label><input type="checkbox" id="chkInsp" checked> 상세 (Ctrl+2)</label>
+  <button id="resetW">패널 너비 자동으로</button>
+  <span style="color:#777">패널 경계선을 끌면 너비가 바뀌고 기억됨</span>
+  <span style="color:#777">목록이 숨으면 지도 왼쪽 위 ☰ 를 눌러 보세요</span>
+</div>
+</div>
+<button id="showbars" title="키보드 H">막대 보이기 (H)</button>
+
+<div class="stage"><div class="scaler" id="scaler"><div class="win" id="win">
+
+  <div class="zone-frame">
+    <div class="menubar"><span>파일</span><span id="viewmenu">보기<div class="vmenu" id="vmenu"></div></span><span>이동</span><span>도움말</span></div>
+    <div class="toolbar">
+      <span class="tbtn"><svg viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M7.5 3.5v13"/></svg></span>
+      <span class="title">ADS-B 비행 추적기</span>
+      <span class="spacer"></span>
+      <span class="tbtn"><svg viewBox="0 0 20 20"><path d="M10 2.5l6 2.5v4.5c0 4-2.7 6.5-6 8-3.3-1.5-6-4-6-8V5z"/></svg><span class="txt">군용기</span></span>
+      <span class="tbtn on"><svg viewBox="0 0 20 20"><path d="M3 15c3-1 4-9 7-9s3 5 7 4"/></svg><span class="txt">항적</span></span>
+      <span class="tbtn"><svg viewBox="0 0 20 20"><path d="M17 3L3 9l6 2 2 6z"/></svg><span class="txt">따라가기</span></span>
+      <span class="tbtn"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.5"/><circle cx="10" cy="10" r="2.5" fill="currentColor"/></svg><span class="txt">기록</span></span>
+      <span class="spacer"></span>
+      <span class="search">⌕ 검색</span>
+      <span class="tbtn"><svg viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M12.5 3.5v13"/></svg></span>
+    </div>
+  </div>
+
+  <div class="main">
+    <aside class="side zone-content">
+      <div class="side-head">
+        <span class="t3">화면 안 비행기<span class="count">80</span></span>
+        <span class="sort zone-frame">고도 높은 순 ⌄</span>
+      </div>
+      <div class="colhead"><span></span><span class="label">편명</span><span class="label" style="text-align:right">기종</span><span class="label" style="text-align:right">거리</span><span class="label" style="text-align:right">고도 / 속도</span></div>
+      <div class="list" id="list"></div>
+      <div class="statusbar">
+        <div class="label">추적 중 102대 · 전 세계 비상 감시 중</div>
+        <div class="sub" style="margin-top:2px">21:17:55 · 받은 비행기 70대 · 출처 adsb.lol</div>
+      </div>
+    </aside>
+
+    <section class="map zone-map" id="map">
+      <svg class="bg" viewBox="0 0 1000 1000" preserveAspectRatio="xMidYMid slice">
+        <path d="M430 0 C 470 120 420 220 520 300 C 600 360 560 470 640 520 C 700 560 690 700 640 780 C 610 840 660 920 620 1000 L1000 1000 L1000 0Z" fill="#23262b"/>
+        <path d="M0 330 C 120 300 220 360 300 330 C 360 310 380 420 330 480 C 280 560 120 600 0 580Z" fill="#23262b"/>
+        <g stroke="rgba(255,255,255,.06)" stroke-width="1" fill="none">
+          <path d="M520 300 C 600 330 700 320 1000 380"/><path d="M640 520 C 760 500 860 560 1000 540"/>
+          <path d="M0 450 C 300 470 600 420 1000 470" stroke-dasharray="5 6"/>
+        </g>
+      </svg>
+      <div id="planes"></div>
+      <div class="pill zoominfo zone-frame"><span class="code">줌 8.0 · 37.460, 126.600</span></div>
+      <div class="pill drawer-btn zone-frame" onclick="document.getElementById('win').classList.toggle('drawer')"><span class="label" style="color:var(--text-1)">☰ 목록</span></div>
+      <div class="pill legend zone-frame">
+        <div style="display:flex;justify-content:space-between"><span class="label">고도</span><span class="sub">피트</span></div>
+        <div class="bar"></div>
+        <div class="ticks sub"><span>0</span><span>10k</span><span>20k</span><span>30k</span><span>40k</span></div>
+      </div>
+      <div class="pill attrib"><span class="sub">© OpenStreetMap contributors</span></div>
+    </section>
+
+    <aside class="insp zone-content"><div class="insp-in">
+      <div class="colA">
+        <div class="head">
+          <div><div class="t1">CSN8248</div><div class="label airline">China Southern Airlines · A321</div></div>
+          <span class="close zone-frame">✕</span>
+        </div>
+        <div class="route">
+          <div><div class="t2">NBS</div><div class="body">백두산</div></div>
+          <div class="arrow">→</div>
+          <div class="to"><div class="t2">PVG</div><div class="body">상하이</div></div>
+        </div>
+        <div class="sub"><span class="ok">● 노선 확인됨</span> · 위치가 경로 위 · <span style="color:var(--accent)">English</span></div>
+        <div class="follow">따라가기</div>
+        <div class="photo"><div class="tail"></div><div class="plane-img"></div><span class="credit">© planespotters.net</span></div>
+        <div class="stats">
+          <div class="stat"><div class="label">고도</div><div class="t2 v num">29,100<span class="u">ft</span></div><div class="sub">8,870 m</div></div>
+          <div class="stat"><div class="label">속도</div><div class="t2 v num">418<span class="u">kt</span></div><div class="sub">774 km/h</div></div>
+          <div class="stat"><div class="label">방향</div><div class="t2 v num">184<span class="u">°</span></div><div class="sub">남</div></div>
+        </div>
+      </div>
+      <div class="colB">
+        <div class="sect"><div class="t3">비행</div><div class="card">
+          <div class="kv"><span class="label">편명</span><span class="v num">CSN8248</span></div>
+          <div class="kv"><span class="label">항공사</span><span class="v body">China Southern Airlines</span></div>
+          <div class="kv"><span class="label">상승/하강</span><span class="v body">수평</span></div>
+          <div class="kv"><span class="label">스쿼크</span><span class="v num">1247</span></div>
+        </div></div>
+        <div class="sect"><div class="t3">기체</div><div class="card">
+          <div class="kv"><span class="label">기종</span><span class="v body">A321 (Airbus A321)</span></div>
+          <div class="kv"><span class="label">등록번호</span><span class="v num">B-8993</span></div>
+          <div class="kv"><span class="label">등록 소유자</span><span class="v body">China Southern Airlines</span></div>
+          <div class="kv"><span class="label">ICAO 코드</span><span class="v code">781155</span></div>
+        </div></div>
+        <div class="sect"><div class="t3">위치</div><div class="card">
+          <div class="kv"><span class="label">좌표</span><span class="v code">36.6077, 123.2913</span></div>
+          <div class="kv"><span class="label">데이터 출처</span><span class="v body">adsb.lol</span></div>
+        </div></div>
+        <div class="sources">
+          <div class="t3">데이터 출처</div>
+          <p class="sub">위치, 기종: adsb.lol · 기체 등록: adsbdb · 노선, 공항, 항공사: vradarserver standing-data (CC0) · 도시 이름: 위키데이터 (CC0)</p>
+        </div>
+      </div>
+    </div></aside>
+
+    <aside class="extra-panel zone-content">
+      <div class="t3">통계</div>
+      <div class="sub" style="margin:2px 0 14px">화면 안 80대 기준</div>
+      <div class="label" style="margin-bottom:4px">고도대</div>
+      <div class="bars" id="bars1"></div>
+      <div class="label" style="margin:18px 0 4px">많은 항공사</div>
+      <div class="bars" id="bars2"></div>
+    </aside>
+  </div>
+</div></div></div>
+
+<div class="tokens">
+  <div style="font-weight:700;margin-bottom:8px">글자 토큰 (배율 1 기준)</div>
+  <table class="win" style="box-shadow:none;border:none;display:table;background:transparent">
+    <tr><th>토큰</th><th>보기</th><th>크기 / 굵기 / 줄 간격 / 자간 / 색</th><th>쓰는 곳</th></tr>
+    <tr><td>제목1</td><td class="t1">CSN8248</td><td class="meta">26 / 700 / 1.2 / -0.02em / 가장 진함</td><td>상세 맨 위 편명</td></tr>
+    <tr><td>제목2</td><td class="t2">NBS → PVG 29,100</td><td class="meta">19 / 600 / 1.3 / -0.015em</td><td>공항 코드, 큰 숫자</td></tr>
+    <tr><td>제목3</td><td class="t3">비행 · 기체 · 위치</td><td class="meta">14 / 600 / 1.4 / 0 / 위 여백 22</td><td>구역 제목</td></tr>
+    <tr><td>본문</td><td class="body">비행기 위치가 이 노선과 맞아요</td><td class="meta">14 / 400 / 1.55 / -0.005em</td><td>설명, 이름 값</td></tr>
+    <tr><td>표/숫자</td><td class="num">29,100 · 418 · B-8993</td><td class="meta">14 / 500 / 숫자 폭 고정</td><td>값, 목록 고도와 속도</td></tr>
+    <tr><td>라벨</td><td class="label">고도 · 등록번호 · 편명</td><td class="meta">12 / 500 / +0.015em / 중간 회색</td><td>항목 이름</td></tr>
+    <tr><td>보조</td><td class="sub">8,870 m · 21:17:55</td><td class="meta">12 / 400 / 연한 회색</td><td>단위, 시각, 둘째 줄</td></tr>
+    <tr><td>코드</td><td class="code">781155 · 36.6077, 123.2913</td><td class="meta">12 / 500 / Consolas</td><td>hex, 좌표</td></tr>
+  </table>
+</div>
+
+<script>
+const SIZES = [
+  ["1024×768", 1024, 768], ["1366×768", 1366, 768], ["1920×1080", 1920, 1080], ["1920×1200", 1920, 1200],
+  ["3:2 (150%)", 2560, 1707], ["9:16 세로", 1080, 1920], ["10:16 세로", 1200, 1920], ["21:9", 3440, 1440],
+  ["32:9", 5120, 1440], ["4K 100%", 3840, 2160], ["4K 150%", 2560, 1440], ["4K 200%", 1920, 1080],
+];
+const win = document.getElementById("win"), scaler = document.getElementById("scaler");
+let cur = null, tier = null, short = false;
+
+// 배치 단계 (구글 창 크기 등급 기준에 맞춤: 840 / 1600, 거기에 2560 하나 더)
+// 늘어날 때와 줄어들 때 기준을 100 다르게 (깜빡임 방지)
+const UP = { normal: 840, wide: 1600, xwide: 2560 };
+const DOWN = { normal: 740, wide: 1500, xwide: 2460 };
+// 세로 (구글 세로 등급: 480 미만 낮음, 900 이상 높음)
+const H_COMPACT = 480, H_RELAXED = 900;
+
+// 사용자 설정 (실제 프로그램에선 QSettings). null = 자동
+const S = Object.assign({ layout: "auto", density: "auto", side: true, insp: true, sideW: null, inspW: null },
+                        JSON.parse(localStorage.getItem("adsb-mock") || "{}"));
+const save = () => localStorage.setItem("adsb-mock", JSON.stringify(S));
+let autoTier = null;
+const ORDER = ["narrow", "normal", "wide", "xwide"];
+function pickTier(w, h) {
+  if (w >= 3800 && w / h >= 3) return "ultra";
+  let t = autoTier && ORDER.includes(autoTier) ? autoTier : null;
+  if (!t) { t = w >= UP.xwide ? "xwide" : w >= UP.wide ? "wide" : w >= UP.normal ? "normal" : "narrow"; return t; }
+  let i = ORDER.indexOf(t);
+  while (i < 3 && w >= UP[ORDER[i + 1]]) i++;
+  while (i > 0 && w < DOWN[ORDER[i]]) i--;
+  return ORDER[i];
+}
+const NAMES = { narrow: "좁음: 지도만", normal: "보통: 목록 + 지도 (상세는 떠 있는 카드)", wide: "넓음: 3칸",
+                xwide: "아주 넓음: 3칸, 패널 넓게, 목록 칸 추가", ultra: "극초광폭: 3칸 + 상세 두 칸 + 통계" };
+
+const FILL = ["이 창 꽉 채우기", 0, 0];
+function apply() {
+  const fill = cur === FILL;
+  document.body.classList.toggle("fill", fill);
+  const barsH = document.body.classList.contains("nobars") ? 0 : document.getElementById("bars").offsetHeight;
+  const availW = document.documentElement.clientWidth - (fill ? 0 : 32);
+  const availH = window.innerHeight - barsH - (fill ? 0 : 32);
+  const name = cur[0];
+  const w = fill ? availW : cur[1], h = fill ? availH : cur[2];
+  // 꽉 채우기에서는 위쪽 조작 막대가 먹은 높이는 빼지 않고 판단 (실제 프로그램엔 이 막대가 없음)
+  const th = fill ? innerHeight : h;
+  autoTier = pickTier(w, th);
+  // 사용자가 배치를 고르면 그걸 씀
+  tier = S.layout === "map" ? "narrow" : S.layout === "two" ? "normal"
+       : S.layout === "three" ? (autoTier === "ultra" ? "ultra" : w >= UP.xwide ? "xwide" : "wide") : autoTier;
+  const density = S.density !== "auto" ? S.density : th < H_COMPACT ? "compact" : th >= H_RELAXED ? "relaxed" : "normal";
+  short = density === "compact";
+  win.className = "win " + tier + (short ? " short" : "") + (density === "relaxed" ? " relaxed" : "") + (th >= 1300 ? " tall" : "")
+                + (S.side ? "" : " no-side") + (S.insp ? "" : " no-insp") + (win.classList.contains("drawer") ? " drawer" : "");
+  win.style.width = w + "px"; win.style.height = h + "px";
+  // 패널 너비: 창 너비 비례 + 최소/최대 (목록 19%, 340~540 / 상세 21%, 380~560)
+  // 목록, 상세 배율을 올리면 같이 넓힘. 지도는 최소 창 너비 40%는 남김
+  // 사용자가 경계선을 끌어 정한 너비가 있으면 그걸 씀
+  const grow = Math.max(1, +zcIn.value);
+  const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+  let sideW = S.sideW ?? clamp(w * 0.19, 340, 540) * grow;
+  let inspW = S.inspW ?? clamp(w * 0.21, 380, 560) * grow * (tier === "ultra" ? 2 : 1);
+  if (tier === "normal") inspW = Math.min(inspW, 420);   // 떠 있는 카드
+  const room = w * 0.6;
+  const inspDocked = tier !== "normal" && tier !== "narrow" && S.insp;
+  const sideDocked = tier !== "narrow" && S.side;
+  const both = (sideDocked ? sideW : 0) + (inspDocked ? inspW : 0);
+  if (both > room) { const k = room / both; sideW *= k; if (inspDocked) inspW *= k; }
+  win.classList.toggle("listcols", sideW >= 440);
+  const extraW = tier === "ultra" ? 300 : 0;
+  hSide.style.left = (sideW - 3) + "px";
+  hInsp.style.right = (inspW + extraW - 4) + "px";
+  syncControls();
+  win.style.setProperty("--side-w", Math.round(sideW) + "px");
+  win.style.setProperty("--insp-w", Math.round(inspW) + "px");
+  const zf = +zfIn.value, zm = +zmIn.value;
+  let zc = +zcIn.value;
+  if (autoIn.checked) zc *= 1 + 0.15 * Math.min(1, Math.max(0, (w - 1400) / (2560 - 1400)));
+  win.style.setProperty("--z-frame", zf); win.style.setProperty("--z-content", zc.toFixed(3)); win.style.setProperty("--z-map", zm);
+  document.getElementById("zfv").textContent = "×" + zf.toFixed(2);
+  document.getElementById("zcv").textContent = "×" + zc.toFixed(2);
+  document.getElementById("zmv").textContent = "×" + zm.toFixed(2);
+  // 고른 크기를 화면에 최대한 크게 (비율이 다르면 남는 쪽만 빔)
+  const s = fill ? 1 : Math.min(availW / w, availH / h);
+  scaler.style.transform = `scale(${s})`;
+  scaler.style.width = w * s + "px";
+  scaler.style.height = h * s + "px";
+  document.getElementById("info").textContent = `${w}×${th} (논리 크기) → ${NAMES[tier]}${S.layout !== "auto" ? " (직접 고름)" : ""}, 밀도 ${{ compact: "촘촘", normal: "보통", relaxed: "여유" }[density]}${S.density !== "auto" ? " (직접 고름)" : ""}` + (fill ? `  · 이 페이지가 받은 공간 ${innerWidth}×${innerHeight}, 화면 배율 ${Math.round(devicePixelRatio * 100)}%` : `  · 미리보기 ${Math.round(s * 100)}%`);
+  document.querySelectorAll("#sizes button").forEach(b => b.classList.toggle("on", b.textContent === name));
+}
+
+const sizesEl = document.getElementById("sizes");
+[FILL, ...SIZES].forEach(sz => { const b = document.createElement("button"); b.textContent = sz[0]; b.onclick = () => { cur = sz; autoTier = null; apply(); }; sizesEl.appendChild(b); });
+
+// ----- 수동 설정 -----
+const $ = id => document.getElementById(id);
+const mainEl = document.querySelector(".main");
+const hSide = document.createElement("div"); hSide.className = "handle h-side"; mainEl.appendChild(hSide);
+const hInsp = document.createElement("div"); hInsp.className = "handle h-insp"; mainEl.appendChild(hInsp);
+function setS(k, v) { S[k] = v; save(); apply(); }
+function syncControls() {
+  $("selLayout").value = S.layout; $("selDensity").value = S.density;
+  $("chkSide").checked = S.side; $("chkInsp").checked = S.insp;
+  const it = (label, on, act, key = "") => `<div class="${on ? "on" : ""}" data-act="${act}">${label}${key ? `<kbd>${key}</kbd>` : ""}</div>`;
+  $("vmenu").innerHTML =
+    it("목록 보이기", S.side, "side", "Ctrl+1") + it("상세 보이기", S.insp, "insp", "Ctrl+2") +
+    `<div class="sep"></div><div class="sec">배치</div>` +
+    [["auto", "자동 (창 크기 따라)"], ["map", "지도만"], ["two", "목록 + 지도"], ["three", "3칸"]].map(([v, l]) => it(l, S.layout === v, "layout:" + v)).join("") +
+    `<div class="sep"></div><div class="sec">밀도</div>` +
+    [["auto", "자동 (창 높이 따라)"], ["compact", "촘촘"], ["normal", "보통"], ["relaxed", "여유"]].map(([v, l]) => it(l, S.density === v, "density:" + v)).join("") +
+    `<div class="sep"></div>` + it("패널 너비 자동으로", false, "resetw");
+}
+$("selLayout").onchange = e => setS("layout", e.target.value);
+$("selDensity").onchange = e => setS("density", e.target.value);
+$("chkSide").onchange = e => setS("side", e.target.checked);
+$("chkInsp").onchange = e => setS("insp", e.target.checked);
+$("resetW").onclick = () => { S.sideW = S.inspW = null; save(); apply(); };
+$("viewmenu").onclick = e => {
+  const act = e.target.closest("[data-act]")?.dataset.act;
+  if (!act) { $("viewmenu").classList.toggle("open"); return; }
+  if (act === "side" || act === "insp") setS(act, !S[act]);
+  else if (act === "resetw") { S.sideW = S.inspW = null; save(); apply(); }
+  else { const [k, v] = act.split(":"); setS(k, v); }
+  $("viewmenu").classList.remove("open");
+};
+document.addEventListener("mousedown", e => { if (!e.target.closest("#viewmenu")) $("viewmenu").classList.remove("open"); });
+document.addEventListener("keydown", e => {
+  if (e.ctrlKey && e.key === "1") { e.preventDefault(); setS("side", !S.side); }
+  if (e.ctrlKey && e.key === "2") { e.preventDefault(); setS("insp", !S.insp); }
+});
+// 경계선 끌기 (미리보기 축소 비율을 감안). 더블클릭하면 자동으로
+function dragHandle(h, key, dir) {
+  h.onmousedown = e => {
+    e.preventDefault(); h.classList.add("drag");
+    const s = win.getBoundingClientRect().width / win.offsetWidth;
+    const startX = e.clientX, start = parseFloat(getComputedStyle(win).getPropertyValue(key === "sideW" ? "--side-w" : "--insp-w"));
+    const move = ev => { S[key] = Math.round(Math.min(900, Math.max(260, start + dir * (ev.clientX - startX) / s))); apply(); };
+    const up = () => { h.classList.remove("drag"); save(); removeEventListener("mousemove", move); removeEventListener("mouseup", up); };
+    addEventListener("mousemove", move); addEventListener("mouseup", up);
+  };
+  h.ondblclick = () => setS(key, null);
+}
+dragHandle(hSide, "sideW", 1);
+dragHandle(hInsp, "inspW", -1);
+const zfIn = document.getElementById("zf"), zcIn = document.getElementById("zc"), zmIn = document.getElementById("zm"), autoIn = document.getElementById("auto");
+[zfIn, zcIn, zmIn, autoIn].forEach(el => el.oninput = apply);
+window.onresize = apply;
+cur = FILL;
+const toggleBars = () => { document.body.classList.toggle("nobars"); apply(); };
+document.getElementById("hidebars").onclick = toggleBars;
+document.getElementById("showbars").onclick = toggleBars;
+document.addEventListener("keydown", e => { if (e.key === "h" || e.key === "H" || e.key === "ㅗ") toggleBars(); });
+
+// 가짜 데이터
+const ALT_COL = [[0,"#ff453a"],[5000,"#ff9f0a"],[12000,"#ffd60a"],[20000,"#32d74b"],[27000,"#63e6e2"],[33000,"#0a84ff"],[40000,"#bf5af2"]];
+const col = a => { let c = ALT_COL[0][1]; for (const [k, v] of ALT_COL) if (a >= k) c = v; return c; };
+const planeSvg = (c, r) => `<svg viewBox="0 0 24 24" style="transform:rotate(${r}deg)"><path fill="${c}" stroke="#000" stroke-width=".8" d="M12 2c.8 0 1.3.9 1.3 2v5.2l8 4.6v2l-8-2.5v4.6l2.4 1.8v1.6L12 20.4l-3.7.9v-1.6l2.4-1.8v-4.6l-8 2.5v-2l8-4.6V4c0-1.1.5-2 1.3-2z"/></svg>`;
+const FL = ["CSN8248","CCA818","CXA878","AIH181","CAL163","UEA2228","JJA6013","JNA264","ESR624","KAL734","TTW663","TWB246","CSH824","CYZ202","EOK323","KAL708","DAL170","PTA205","ESR650","KAL053","JJA134","EVA171","SIA606","TWB728","KAL1729","ABL8070","GTI8662","ASV6502"];
+const TY = ["A321 · B-8993","B748 · B-2487","B738 · B-5533","B738 · HL8355","A359 · B-18912","A320 · B-1071","B38M · HL8594","B738 · HL8015"];
+let rnd = 7; const R = () => (rnd = (rnd * 16807) % 2147483647) / 2147483647;
+const data = FL.map((f, i) => ({ f, t: TY[i % TY.length], alt: Math.round(38000 - i * 1350 - R() * 400), gs: Math.round(300 + R() * 160),
+  d: Math.round(20 + R() * 300), x: 30 + R() * 55, y: 20 + R() * 70, r: Math.round(R() * 360) }));
+document.getElementById("list").innerHTML = data.map((a, i) => `
+  <div class="row${a.f === "CSN8248" ? " sel" : ""}">
+    <span class="ic">${planeSvg(col(a.alt), a.r)}</span>
+    <div><div class="num strong">${a.f}</div><div class="sub l2"><span class="ty">${a.t.split(" · ")[0]} · </span>${a.t.split(" · ")[1]}</div></div>
+    <span class="extra sub">${a.t.split(" · ")[0]}</span><span class="extra sub">${a.d} NM</span>
+    <div class="r"><div class="num">${a.alt.toLocaleString()} <span class="sub">ft</span></div><div class="sub spd">${a.gs} kt</div></div>
+  </div>`).join("");
+document.getElementById("planes").innerHTML = data.map(a =>
+  `<div class="plane" style="left:${a.x}%;top:${a.y}%">${planeSvg(col(a.alt), a.r)}<span class="tag">${a.f}</span></div>`).join("");
+const bars = (id, rows) => document.getElementById(id).innerHTML = rows.map(([k, v]) =>
+  `<div class="b"><span class="label">${k}</span><div class="track"><div class="fill" style="width:${v}%"></div></div><span class="num" style="text-align:right">${Math.round(v * .8)}</span></div>`).join("");
+bars("bars1", [["3만 ft 위", 62], ["2~3만", 21], ["1~2만", 9], ["1만 아래", 6], ["지상", 2]]);
+bars("bars2", [["대한항공", 28], ["중국동방", 17], ["제주항공", 12], ["중국국제", 9], ["티웨이", 8]]);
+apply();
+</script>
+</body>
+</html>

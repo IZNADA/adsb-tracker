@@ -45,25 +45,35 @@ class SettingsDialog(QDialog):
         self.font_family.setCurrentFont(QFont(cfg["font_family"] or DEFAULT_FAMILY))
         self.font_family.setMaximumWidth(220)
         c.add_row("글꼴", self.font_family)
-        size_row = QWidget()
-        sl = QHBoxLayout(size_row)
-        sl.setContentsMargins(0, 0, 0, 0)
-        sl.setSpacing(8)
-        self.font_size = QSpinBox()
-        self.font_size.setRange(0, 24)
-        self.font_size.setSuffix(" pt")
-        default_txt = f"기본 ({DEFAULT_BODY_PX}px)"
-        self.font_size.setSpecialValueText(default_txt)
-        self.font_size.setValue(int(cfg["font_size"]))
-        self.font_size.setMinimumWidth(self.fontMetrics().horizontalAdvance(default_txt) + 44)
-        reset = QPushButton("기본값")
-        reset.setAutoDefault(False)
-        reset.clicked.connect(self._reset_font)
-        sl.addWidget(self.font_size)
-        sl.addWidget(reset)
-        c.add_row("글자 크기", size_row)
-        self._note("기본 글꼴은 Pretendard예요. 기본 크기는 본문 15픽셀(Apple 글자 단계 비율, 가장 작은 글자 13픽셀)이고, "
-                   "더 크게 보고 싶으면 숫자를 올리세요. 0으로 두면 기본 크기로 돌아가요.")
+        # 글자 크기: 구역마다 따로 (%)
+        self.font_size_old = int(cfg.get("font_size", 0) or 0)  # 예전 버전의 pt 설정 (기본값 누르면 지움)
+        self.scales = {}
+        for key, name in (("scale_frame", "메뉴, 버튼 글자"), ("scale_content", "목록, 상세 글자"),
+                          ("scale_map", "지도 이름표 글자")):
+            sp = QSpinBox()
+            sp.setRange(70, 200)
+            sp.setSingleStep(5)
+            sp.setSuffix(" %")
+            sp.setValue(int(cfg.get(key, 100) or 100))
+            sp.setMinimumWidth(self.fontMetrics().horizontalAdvance("200 %") + 44)
+            self.scales[key] = sp
+            if key == "scale_frame":
+                row = QWidget()
+                sl = QHBoxLayout(row)
+                sl.setContentsMargins(0, 0, 0, 0)
+                sl.setSpacing(8)
+                reset = QPushButton("기본값")
+                reset.setAutoDefault(False)
+                reset.clicked.connect(self._reset_font)
+                sl.addWidget(sp)
+                sl.addWidget(reset)
+                c.add_row(name, row)
+            else:
+                c.add_row(name, sp)
+        self.auto_grow = Switch(bool(cfg.get("auto_grow", True)))
+        c.add_row("창이 넓으면 목록, 상세 글자 키우기", self.auto_grow)
+        self._note(f"기본 글꼴은 Pretendard, 본문은 {DEFAULT_BODY_PX}픽셀이에요. 글자 크기는 네 단계(12, 14, 19, 26픽셀)만 써요. "
+                   "메뉴와 버튼은 거의 고정이고, 목록과 상세는 창 가로가 1400에서 2560으로 넓어지면 최대 15% 커져요.")
 
         # ----- 지도 -----
         c = self._section("지도")
@@ -245,13 +255,18 @@ class SettingsDialog(QDialog):
 
     def _reset_font(self):
         self.font_family.setCurrentFont(QFont(DEFAULT_FAMILY))
-        self.font_size.setValue(0)
+        for sp in self.scales.values():
+            sp.setValue(100)
+        self.auto_grow.setChecked(True)
+        self.font_size_old = 0
 
     def values(self) -> dict:
         return {
             "theme": THEMES[self.theme.currentIndex()][0],
             "font_family": self.font_family.currentFont().family(),
-            "font_size": self.font_size.value(),
+            "font_size": self.font_size_old,
+            **{k: sp.value() for k, sp in self.scales.items()},
+            "auto_grow": self.auto_grow.isChecked(),
             "refresh": self.refresh.value(),
             "idle_pause": self._idle_values[self.idle.currentIndex()],
             "stale": self.stale.value(),
