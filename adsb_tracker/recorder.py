@@ -44,7 +44,7 @@ class Recorder:
         """, rows)
         if positions:
             self.db.executemany("INSERT INTO positions VALUES (?,?,?,?,?,?,?,?,?)", [
-                (now, a.hex, a.flight, a.fix_lat, a.fix_lon, 0 if a.ground else a.alt, a.gs, a.track, a.squawk)
+                (a.fix_time or now, a.hex, a.flight, a.fix_lat, a.fix_lon, 0 if a.ground else a.alt, a.gs, a.track, a.squawk)
                 for a in positions])
         self.db.commit()
 

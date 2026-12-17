@@ -18,6 +18,7 @@ from .icons import PLANE
 from .mapview import MapView
 from .net import Net
 from .recorder import Recorder
+from .replay import ReplayBar, ReplayStore, describe_session
 from .settings_dialog import SettingsDialog
 from .geo import haversine_nm
 from .sources import MAX_RADIUS_NM, Fetcher, parse_readsb
@@ -30,7 +31,7 @@ from .tiles import DEFAULT_STYLE, TileManager
 from .widgets import ElidedLabel, label
 
 DEFAULTS = {"refresh": 5, "idle_pause": 15, "stale": 90, "tile_style": DEFAULT_STYLE, "labels": True, "sound": True,
-            "record_positions": False, "ps_contact": "", "custom_tiles": "",
+            "record_positions": True, "ps_contact": "", "custom_tiles": "",
             "font_family": DEFAULT_FAMILY, "font_size": 0, "theme": "system", "korean_names": True,
             "os_client_id": "", "os_client_secret": "",
             "motion_mode": "b", "motion_delay_ms": 2000, "motion_debug": False, "emergency_watch": True,
@@ -93,6 +94,9 @@ class MainWindow(QMainWindow):
 
         self.store = AircraftStore(self)
         self.store.stale_sec = self.cfg["stale"]
+        self.live = self.store   # 실시간 데이터는 항상 여기로. 기록 재생 중에는 self.store 가 ReplayStore
+        self.replay: ReplayStore | None = None
+        self._rec_last: dict[str, float] = {}  # hex → 마지막으로 위치를 기록한 시각 (안 움직이는 비행기도 30초마다)
         self.tiles = TileManager(os.path.join(cache_dir, "tiles"), self)
         self.tiles.set_dark(theme.dark)
         self.tiles.set_style(self.cfg["tile_style"], self.cfg["custom_tiles"])
@@ -148,7 +152,17 @@ class MainWindow(QMainWindow):
         self.split.setHandleWidth(1)
         self.split.setChildrenCollapsible(False)
         self.split.addWidget(self.sidebar)
-        self.split.addWidget(self.map)
+        center = QWidget()
+        cl = QVBoxLayout(center)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(0)
+        cl.addWidget(self.map, 1)
+        self.replay_bar = ReplayBar()
+        self.replay_bar.hide()
+        self.replay_bar.timeChanged.connect(self._replay_seek)
+        self.replay_bar.closeRequested.connect(self._stop_replay)
+        cl.addWidget(self.replay_bar)
+        self.split.addWidget(center)
         self.split.addWidget(self.detail)
         self.sidebar.setMinimumWidth(240)
         self.detail.setMinimumWidth(290)
@@ -449,6 +463,8 @@ class MainWindow(QMainWindow):
         m.addAction(self.act_settings)
         m.addSeparator()
         m.addAction(self.cb_record)
+        a = m.addAction("기록 재생…", self._start_replay)
+        a.setShortcut(QKeySequence("Ctrl+Shift+R"))
         a = m.addAction("본 비행기 목록 CSV로 내보내기…")
         a.triggered.connect(lambda: self._export("sightings"))
         a = m.addAction("위치 기록 CSV로 내보내기…")
@@ -567,6 +583,8 @@ class MainWindow(QMainWindow):
 
     # ---------- 데이터 ----------
     def fetch_now(self, force=False):
+        if self.replay is not None:
+            return  # 기록 재생 중에는 안 받음
         if self.fetcher.busy:
             if force:
                 self._pending_fetch = True  # 지금 조회가 끝나면 바뀐 화면으로 다시 조회
@@ -600,6 +618,8 @@ class MainWindow(QMainWindow):
 
     def _view_settled(self):
         self._save_view()
+        if self.replay is not None:
+            return
         if self._view_covered():
             return  # 이미 받아 둔 범위 안 → 다음 정기 새로고침까지 기다림
         if self.store.snapshot_age() < SNAPSHOT_MAX_AGE and not self.map.military_only:
@@ -620,7 +640,7 @@ class MainWindow(QMainWindow):
         def done(items, note):
             self._snap_busy = False
             if items:
-                self.store.set_snapshot(items)
+                self.live.set_snapshot(items)
                 self.map.update()
             else:
                 print("snapshot:", note)
@@ -686,7 +706,7 @@ class MainWindow(QMainWindow):
         want = int(min(1000, max(want, self.map.paint_ms * 3)))  # 그리기에 쓰는 시간이 1/3을 넘지 않게
         if abs(self.anim_timer.interval() - want) > 5:
             self.anim_timer.setInterval(want)
-        if self._fetch_state in ("idle", "hidden") or not self.store.aircraft:
+        if self._fetch_state in ("idle", "hidden") or not self.store.aircraft or self.replay is not None:
             return
         now = time.time()
         if now - self._last_full_advance >= 1.0:
@@ -725,13 +745,27 @@ class MainWindow(QMainWindow):
         if cov:
             self.map.live_cover = None if cov[4] else (cov[0], cov[1], cov[2], cov[5])
             if cov[5] and not cov[4] and desc.startswith("OpenSky"):
-                self.store.set_snapshot(items)  # 전 세계 화면에서 받은 건 미리보기로도 씀 (추가 호출 없음)
-        moved = self.store.ingest(items, desc.split(" | ")[0])
+                self.live.set_snapshot(items)  # 전 세계 화면에서 받은 건 미리보기로도 씀 (추가 호출 없음)
+        moved = self.live.ingest(items, desc.split(" | ")[0])
+        if self.replay is not None:
+            return  # 재생 시작 직전에 보낸 요청이 늦게 온 것 → 실시간 store 에만 넣고 화면은 그대로
         self._check_watch()
         if self.recorder is not None:
             try:
-                visible = [a for a in self.store.aircraft.values() if a.last_seen >= time.time() - 2]
-                self.recorder.record(visible, moved if self.cfg["record_positions"] else None)
+                now = time.time()
+                visible = [a for a in self.live.aircraft.values() if a.last_seen >= now - 2]
+                pos = None
+                if self.cfg["record_positions"]:
+                    # 움직인 비행기 + 안 움직인 비행기(지상 등)도 30초마다 한 번 → 재생할 때 장면이 비지 않게
+                    pos = list(moved)
+                    got = {a.hex for a in moved}
+                    pos += [a for a in visible if a.hex not in got and a.fix_time > 0
+                            and now - self._rec_last.get(a.hex, 0) >= 30]
+                    for a in pos:
+                        self._rec_last[a.hex] = now
+                    if len(self._rec_last) > 20000:
+                        self._rec_last = {h: t for h, t in self._rec_last.items() if now - t < 120}
+                self.recorder.record(visible, pos)
             except Exception as e:
                 self.status_src.setText(f"기록 저장 오류: {e}")
         msg = f"{time.strftime('%H:%M:%S')}  받은 비행기 {len(items)}대  |  출처: {desc}"
@@ -882,7 +916,9 @@ class MainWindow(QMainWindow):
                 except Exception:
                     items = []
             if items:
-                self.store.ingest(items, src)
+                if self.replay is not None:
+                    self._stop_replay()  # 지금 나는 비행기를 찾은 것 → 실시간으로
+                self.live.ingest(items, src)
                 self._jump_to(items[0]["hex"])
                 self.status_src.setText(f"'{t}' 찾음")
             else:
@@ -995,12 +1031,102 @@ class MainWindow(QMainWindow):
         from PySide6.QtGui import QDesktopServices
         QDesktopServices.openUrl(QUrl.fromLocalFile(self.data_dir))
 
+    # ---------- 기록 재생 ----------
+    def _start_replay(self):
+        path = os.path.join(self.data_dir, "records.sqlite")
+        sessions = []
+        if os.path.exists(path):
+            try:
+                sessions = ReplayStore.sessions(path)
+            except Exception as e:
+                QMessageBox.warning(self, "기록 재생", f"기록 파일을 읽지 못했어요: {e}")
+                return
+        if not sessions:
+            QMessageBox.information(
+                self, "기록 재생",
+                "재생할 위치 기록이 없어요.\n\n파일 → 기록(Ctrl+R)을 켜 두면 보이는 비행기 위치가 저장되고, "
+                "다음부터 여기서 다시 볼 수 있어요.\n(설정의 '기록할 때 위치(경로)까지 저장'이 켜져 있어야 해요)")
+            return
+        sessions = sessions[::-1]  # 최근 것 먼저
+        s = sessions[0]
+        if len(sessions) > 1:
+            names = [describe_session(x) for x in sessions]
+            name, ok = QInputDialog.getItem(self, "기록 재생", "어느 기록을 볼까요?", names, 0, False)
+            if not ok:
+                return
+            s = sessions[names.index(name)]
+        rs = ReplayStore(self)
+        try:
+            n = rs.load(path, s[0] - 1, s[1] + 1)
+        except Exception as e:
+            QMessageBox.warning(self, "기록 재생", f"기록을 불러오지 못했어요: {e}")
+            return
+        if not n:
+            return
+        if self.replay is not None:
+            self._stop_replay(fetch=False)
+        self.select(None)
+        self.replay = rs
+        self.store = rs
+        self.map.store = rs
+        rs.updated.connect(self._on_store_updated)
+        # 기록된 곳으로 지도 옮기기 (첫 위치들의 가운데값)
+        firsts = [pts[0] for _, pts in rs.tracks.values()]
+        w, h = self.map.width(), self.map.height()
+
+        def on_screen(p):
+            x, y = self.map.lonlat_to_screen(p[2], p[1])
+            return 0 <= x <= w and 0 <= y <= h
+
+        if not any(on_screen(p) for p in firsts):
+            lats = sorted(p[1] for p in firsts)
+            lons = sorted(p[2] for p in firsts)
+            self.map.center_lat, self.map.center_lon = lats[len(lats) // 2], lons[len(lons) // 2]
+        self.replay_bar.set_range(rs.t0, rs.t1)
+        self.replay_bar.show()
+        self.status_src.setText(f"기록 재생 중: {describe_session(s)}  |  실시간 데이터 받기 멈춤")
+        self.map.update()
+
+    def _replay_seek(self, t: float):
+        rs = self.replay
+        if rs is None:
+            return
+        rs.set_time(t, force=not self.replay_bar.timer.isActive())
+        self.replay_bar.set_count(len(rs.aircraft))
+        if self.follow and self.map.selected:
+            ac = rs.aircraft.get(self.map.selected)
+            if ac:
+                self.map.center_lat, self.map.center_lon = ac.lat, ac.lon
+        self.map.update()
+
+    def _stop_replay(self, fetch=True):
+        rs = self.replay
+        if rs is None:
+            return
+        self.replay_bar.stop()
+        self.replay_bar.hide()
+        try:
+            rs.updated.disconnect(self._on_store_updated)
+        except (RuntimeError, TypeError):
+            pass
+        self.replay = None
+        self.store = self.live
+        self.map.store = self.live
+        self.select(None)
+        rs.deleteLater()
+        self.live.advance()
+        self._refresh_table()
+        self.status_src.setText("실시간으로 돌아왔어요")
+        self.map.update()
+        if fetch:
+            self.fetch_now(force=True)
+
     # ---------- 비상 ----------
     def _mute_emergencies(self):
         """배너의 '30분 무시': 지금 비상인 비행기들을 (hex, 스쿼크) 단위로 30분 동안 다시 안 알림."""
         until = time.time() + 30 * 60
         for h, _, _ in self._emergencies:
-            ac = self.store.aircraft.get(h)
+            ac = self.live.aircraft.get(h)
             if ac:
                 self._muted[(h, ac.squawk)] = until
         self._emergencies = []
@@ -1013,7 +1139,7 @@ class MainWindow(QMainWindow):
             return  # 무시 중. 스쿼크가 바뀌면(예: 7600 → 7700) 키가 달라서 다시 알림
         txt = ac.emergency_text()
         self._emergencies = [e for e in self._emergencies if e[0] != ac.hex] + [(ac.hex, ac.label, txt)]
-        live = [e for e in self._emergencies if e[0] in self.store.aircraft]
+        live = [e for e in self._emergencies if e[0] in self.live.aircraft]
         self._emergencies = live
         more = f"   외 {len(live) - 1}대" if len(live) > 1 else ""
         self.banner.set_message(f"비상 신호  {ac.squawk}", f"{ac.label}  ·  {txt}{more}")
@@ -1040,7 +1166,7 @@ class MainWindow(QMainWindow):
             items = [it for it in items if it.get("squawk") == sq]
             if items:
                 # 화면 밖 비행기도 넣어 둠 → 배너를 누르면 바로 그 비행기로. 계속 안 오면 '신호 끊김' 시간 뒤 지워짐
-                self.store.ingest(items, "adsb.fi (전 세계 비상 감시)")
+                self.live.ingest(items, "adsb.fi (전 세계 비상 감시)")
 
         self.fetcher.squawk_scan(sq, done)
 
@@ -1052,8 +1178,10 @@ class MainWindow(QMainWindow):
         return "  ·  전 세계 비상 감시 연결 안 됨" if self._sqk_i > len(WATCH_SQUAWKS) else ""
 
     def _show_emergency(self):
-        live = [e for e in self._emergencies if e[0] in self.store.aircraft]
+        live = [e for e in self._emergencies if e[0] in self.live.aircraft]
         if live:
+            if self.replay is not None:
+                self._stop_replay()
             self._jump_to(live[-1][0])
         else:
             self.banner.hide()
@@ -1078,7 +1206,7 @@ class MainWindow(QMainWindow):
             delay = max(3, self.cfg["refresh"]) + B_EXTRA_DELAY
         else:
             delay = max(0.5, self.cfg["motion_delay_ms"] / 1000)
-        self.store.set_motion(mode, delay)
+        self.live.set_motion(mode, delay)
         self.map.update()
 
     def _set_motion_mode(self, mode: str):
@@ -1096,7 +1224,7 @@ class MainWindow(QMainWindow):
         self.map.update()
 
     def _export_motion(self):
-        if not self.store.events:
+        if not self.live.events:
             QMessageBox.information(self, "움직임 분석", "아직 모은 기록이 없어요. 비행기가 몇 번 업데이트된 뒤에 다시 해 주세요.")
             return
         out, _ = QFileDialog.getSaveFileName(self, "움직임 분석 CSV로 저장",
@@ -1105,7 +1233,7 @@ class MainWindow(QMainWindow):
                                              "CSV (*.csv)")
         if not out:
             return
-        ne, ns = self.store.export_motion(out)
+        ne, ns = self.live.export_motion(out)
         base, ext = os.path.splitext(out)
         QMessageBox.information(self, "움직임 분석",
                                 f"새 위치 {ne:,}줄, 화면 속도 {ns:,}줄 저장했어요.\n{out}\n{base}_speed{ext or '.csv'}")
@@ -1120,7 +1248,7 @@ class MainWindow(QMainWindow):
             for k, v in self.cfg.items():
                 self.qs.setValue(k, v)
             self._touch()
-            self.store.stale_sec = self.cfg["stale"]
+            self.live.stale_sec = self.cfg["stale"]
             self.tiles.set_style(self.cfg["tile_style"], self.cfg["custom_tiles"])
             self.map.show_labels = self.cfg["labels"]
             self._set_korean_names(bool(self.cfg["korean_names"]))
