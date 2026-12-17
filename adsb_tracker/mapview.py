@@ -96,6 +96,7 @@ class MapView(QWidget):
         self.live_cover = None  # (lat, lon, 반경해리, 전세계여부) 마지막으로 새 데이터를 받은 범위
         self.snapshot_drawn = 0
         self.paint_ms = 0.0
+        self.weather = None  # WeatherLayer (MainWindow 가 넣음)
         self.setMouseTracking(False)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMinimumSize(400, 300)
@@ -410,6 +411,8 @@ class MapView(QWidget):
         p = QPainter(self)
         p.fillRect(self.rect(), theme.c("map_bg"))
         self._draw_tiles(p)
+        if self.weather is not None and self.weather.enabled:
+            self._draw_weather(p)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         self._draw_airports(p)
         self._draw_home(p)
@@ -465,6 +468,41 @@ class MapView(QWidget):
             mx, my = cx / TILE, cy / TILE
             missing.sort(key=lambda t: (t[1] - mx) ** 2 + (t[2] - my) ** 2)
             self.tiles.want(missing)
+
+    def _draw_weather(self, p: QPainter):
+        """날씨 레이더를 반투명하게. 레이더 타일은 확대 7까지라 더 확대하면 7 타일을 늘림."""
+        from .weather import MAX_Z
+        wl = self.weather
+        z = int(max(0, min(MAX_Z, round(self.zoom))))
+        scale = 2.0 ** (self.zoom - z)
+        ts = TILE * scale
+        cx, cy = lonlat_to_world(self.center_lon, self.center_lat, z)
+        w, h = self.width(), self.height()
+        n = 2 ** z
+        left = cx - w / 2 / scale
+        top = cy - h / 2 / scale
+        x0, x1 = math.floor(left / TILE), math.floor((left + w / scale) / TILE)
+        y0, y1 = max(0, math.floor(top / TILE)), min(n - 1, math.floor((top + h / scale) / TILE))
+        missing = []
+        p.save()
+        p.setOpacity(0.6)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        for ty in range(y0, y1 + 1):
+            for tx in range(x0, x1 + 1):
+                wx = tx % n
+                pix = wl.get(z, wx, ty)
+                if pix is None:
+                    if (z, wx, ty) not in missing:
+                        missing.append((z, wx, ty))
+                    continue
+                sx = (tx * TILE - left) * scale
+                sy = (ty * TILE - top) * scale
+                p.drawPixmap(QRectF(sx, sy, ts + 0.5, ts + 0.5), pix, QRectF(0, 0, pix.width(), pix.height()))
+        p.restore()
+        if missing:
+            mx, my = cx / TILE, cy / TILE
+            missing.sort(key=lambda t: (t[1] - mx) ** 2 + (t[2] - my) ** 2)
+            wl.want(missing)
 
     def _draw_aircraft(self, p: QPainter):
         cw = self._center_world()
@@ -754,6 +792,8 @@ class MapView(QWidget):
 
         # 저작권 표시: 오른쪽 아래 작은 캡슐
         att = self.tiles.attribution
+        if self.weather is not None and self.weather.enabled:
+            att += "  ·  " + self.weather.attribution()
         fms = QFontMetricsF(f_small)
         aw, ah = fms.horizontalAdvance(att) + 14, fms.height() + 4
         r = QRectF(w - aw - 10, h - ah - 8, aw, ah)

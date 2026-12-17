@@ -19,6 +19,7 @@ from .mapview import MapView
 from .net import Net
 from .recorder import Recorder
 from .replay import ReplayBar, ReplayStore, describe_session
+from .weather import WeatherLayer
 from .settings_dialog import SettingsDialog
 from .geo import haversine_nm
 from .sources import MAX_RADIUS_NM, Fetcher, parse_readsb
@@ -35,7 +36,7 @@ DEFAULTS = {"refresh": 5, "idle_pause": 15, "stale": 90, "tile_style": DEFAULT_S
             "font_family": DEFAULT_FAMILY, "font_size": 0, "theme": "system", "korean_names": True,
             "os_client_id": "", "os_client_secret": "",
             "motion_mode": "b", "motion_delay_ms": 2000, "motion_debug": False, "emergency_watch": True,
-            "airports": True}
+            "airports": True, "weather": False}
 WATCH_SQUAWKS = ("7700", "7600", "7500")  # 비상, 무선 고장, 납치
 SQK_STEP = 5.0  # 이 간격마다 하나씩 → 스쿼크마다 15초에 한 번
 UI_VERSION = 4
@@ -118,6 +119,11 @@ class MainWindow(QMainWindow):
         self.map.show_labels = self.cfg["labels"]
         self.map.show_motion_debug = bool(self.cfg["motion_debug"])
         self.map.show_airports = bool(self.cfg["airports"])
+        self.weather = WeatherLayer(self)
+        self.weather.changed.connect(self.map.update)
+        self.map.weather = self.weather
+        if self.cfg["weather"]:
+            QTimer.singleShot(2000, lambda: self.weather.set_enabled(True))
         try:  # 내 위치 "lat,lon" (지도 우클릭으로 정함)
             h = [float(x) for x in str(self.qs.value("home", "") or "").split(",")]
             self.map.set_home(h if len(h) == 2 else None, emit=False)
@@ -491,6 +497,11 @@ class MainWindow(QMainWindow):
         self.act_airports.setChecked(bool(self.cfg["airports"]))
         self.act_airports.setShortcut(QKeySequence("Ctrl+Shift+A"))
         self.act_airports.toggled.connect(self._set_airports)
+        self.act_weather = v.addAction("날씨 레이더 (RainViewer)")
+        self.act_weather.setCheckable(True)
+        self.act_weather.setChecked(bool(self.cfg["weather"]))
+        self.act_weather.setShortcut(QKeySequence("Ctrl+Shift+D"))
+        self.act_weather.toggled.connect(self._set_weather)
         a = v.addAction("관심 목록…", self._ask_watchlist)
         a.setShortcut(QKeySequence("Ctrl+Shift+W"))
         a = v.addAction("통계 (대략)…", self._show_stats)
@@ -1273,6 +1284,7 @@ class MainWindow(QMainWindow):
                           "기체 등록 정보: adsbdb.com\n"
                           "노선, 공항, 항공사: vradarserver standing-data (CC0)\n사진: planespotters.net, airport-data.com\n"
                           "지도: © OpenStreetMap contributors\n"
+                          "날씨 레이더: RainViewer (rainviewer.com, 개인용 무료 API)\n"
                           "글꼴: Pretendard (SIL Open Font License)\n\n"
                           "노선 정보는 편명 데이터베이스 기준 예상값이라 실제와 다를 수 있어요.")
 
@@ -1317,6 +1329,12 @@ class MainWindow(QMainWindow):
         self.qs.setValue("airports", bool(on))
         self.map.show_airports = bool(on)
         self.map.update()
+
+    def _set_weather(self, on):
+        """날씨 레이더 (RainViewer, 키 없음, 개인용 무료). 켜 있을 때만 10분마다 목록을 받음."""
+        self.cfg["weather"] = bool(on)
+        self.qs.setValue("weather", bool(on))
+        self.weather.set_enabled(bool(on))
 
     def _on_home(self, h):
         """지도 우클릭으로 내 위치를 정하거나 지움 → 저장, 목록 거리 표시."""
