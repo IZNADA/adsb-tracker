@@ -110,6 +110,10 @@ class Aircraft:
     vrate: float | None = None
     squawk: str = ""
     emergency: str = "none"
+    # 비상 확인: 같은 비상 신호를 두 번 받아야(다른 데이터, 2초 이상 간격) 확정. 스쿼크 돌리다 잠깐 거치는 7500 등 거름
+    emer_seen: str = ""
+    emer_seen_t: float = 0.0
+    emer_ok: str = ""
     military: bool = False
     category: str = ""
     source: str = ""
@@ -133,12 +137,16 @@ class Aircraft:
     def label(self) -> str:
         return self.flight or self.reg or self.hex.upper()
 
-    def emergency_text(self) -> str | None:
+    def emergency_text(self, raw=False) -> str | None:
+        """비상 설명. 기본은 확인된 것만 (raw=True면 이번에 받은 값 그대로)."""
+        t = None
         if self.squawk in EMERGENCY_SQUAWKS:
-            return EMERGENCY_SQUAWKS[self.squawk]
-        if self.emergency and self.emergency != "none":
-            return EMERGENCY_NAMES.get(self.emergency, self.emergency)
-        return None
+            t = EMERGENCY_SQUAWKS[self.squawk]
+        elif self.emergency and self.emergency != "none":
+            t = EMERGENCY_NAMES.get(self.emergency, self.emergency)
+        if raw or not t:
+            return t
+        return t if t == self.emer_ok else None
 
 
 class AircraftStore(QObject):
@@ -450,10 +458,21 @@ class AircraftStore(QObject):
         return len(self.events), len(self.samples)
 
     def _check_emergency(self, ac: Aircraft):
-        txt = ac.emergency_text()
+        txt = ac.emergency_text(raw=True)
         if not txt:
+            ac.emer_seen, ac.emer_ok = "", ""
             self._alerted.pop(ac.hex, None)
             return
+        if txt != ac.emer_ok:
+            now = time.time()
+            # 비행기가 비상 상태 값까지 직접 보내면 바로 확정. 스쿼크만이면 두 번째 받을 때 확정
+            if ac.emergency == "none":
+                if ac.emer_seen != txt:
+                    ac.emer_seen, ac.emer_seen_t = txt, now
+                    return
+                if now - ac.emer_seen_t < 2:  # 같은 데이터 묶음에서 겹쳐 온 것은 한 번으로 침
+                    return
+            ac.emer_ok = txt
         if self._alerted.get(ac.hex) != txt:
             self._alerted[ac.hex] = txt
             self.emergency.emit(ac)
